@@ -33,7 +33,7 @@ deepseek-harness 已部署到 {{ .Values.namespace }}；镜像 {{ include "dsh.i
 装完请核对：
    1) PostgreSQL {{ .Values.middleware.database.host }}:{{ .Values.middleware.database.port }}（库 {{ .Values.middleware.database.name }} / 用户 {{ .Values.middleware.database.user }}）先在集群里可用；启不来先看 kubectl -n {{ .Values.namespace }} get endpoints {{ .Values.middleware.database.host }}
    2) {{ .Values.namespace }}/{{ .Values.persistence.workspace.name }} 里要有 .dsh/tools、.dsh/users、.dsh/tenants、.dsh/archive（chart 只建 PVC）
-   2b) {{ .Values.namespace }}/{{ .Values.persistence.assets.name }} 的 {{ .Values.persistence.assets.system }} 与 {{ .Values.persistence.assets.pyenv }} 下要有系统层与 Python 运行时（缺 pyenv 时沙箱第一次跑工具才失败；assets.enabled={{ .Values.persistence.assets.enabled }}）
+   2b) {{ .Values.namespace }}/{{ .Values.persistence.assets.name }} 的 {{ .Values.persistence.assets.mountPath }}/system 与 {{ .Values.persistence.assets.mountPath }}/pyenv 下要有系统层与 Python 运行时（缺 pyenv 时沙箱第一次跑工具才失败；assets.enabled={{ .Values.persistence.assets.enabled }}，内容由部署包 assets/dsh-assets-<版本>.zip 灌进 CephFS）
    3) 别动 ndots：必须是字符串 "1"（当前 {{ .Values.dnsConfig.ndots }}，开关 dnsConfig.enabled={{ .Values.dnsConfig.enabled }}）
    看状态：kubectl -n {{ .Values.namespace }} rollout status deploy/{{ .Values.names.tenantHost }}；logs -f deploy/{{ .Values.names.tenantHost }}
 
