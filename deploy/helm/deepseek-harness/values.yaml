@@ -106,6 +106,32 @@ sandbox:
   # 单次工具调用预算：长任务（装依赖、跑测试）要留够。
   toolTimeoutMs: 600000
 
+  # 调度约束：三项留空时写进租户配置的 sandbox 段里一个键都不出现，沙箱 Pod 的 spec 也没有
+  # tolerations / nodeSelector / affinity（也不写 nodeName），落点完全由 k8s 调度器按集群策略决定。
+  #
+  # 这一条曾经是没有开关的：provider 里硬编码 `tolerations: [{ operator: 'Exists' }]`（容忍一切
+  # 污点），单节点集群看不出问题，多节点集群里 master / control-plane 的 NoSchedule 会被无视，
+  # 沙箱因此被调度到控制面节点上。现在只有站点显式给值才会写进 Pod spec。
+  #
+  # 例：把沙箱限制到专用节点池（那些节点带专用污点）
+  #   nodeSelector:
+  #     dsh.io/sandbox: "true"
+  #   tolerations:
+  #     - key: dedicated
+  #       operator: Equal
+  #       value: sandbox
+  #       effect: NoSchedule
+  # 例：让沙箱与宿主同节点（宿主 Deployment 已带 app=dsh-tenant-host 标签）
+  #   affinity:
+  #     podAffinity:
+  #       requiredDuringSchedulingIgnoredDuringExecution:
+  #         - labelSelector:
+  #             matchLabels: { app: dsh-tenant-host }
+  #           topologyKey: kubernetes.io/hostname
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
 # -----------------------------------------------------------------------------
 # 跨仓 / 对外地址
 # -----------------------------------------------------------------------------

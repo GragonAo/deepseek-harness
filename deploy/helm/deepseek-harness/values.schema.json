@@ -38,44 +38,100 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "host": { "type": "string", "description": "站点 IP/域名，只用于 NOTES 里的可点地址" }
+        "host": {
+          "type": "string",
+          "description": "站点 IP/域名，只用于 NOTES 里的可点地址"
+        }
       }
     },
     "names": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["tenantHost", "tenantService", "portName"],
+      "required": [
+        "tenantHost",
+        "tenantService",
+        "portName"
+      ],
       "properties": {
-        "tenantHost": { "type": "string", "minLength": 1, "description": "Deployment 名，也是 app 标签值" },
-        "tenantService": { "type": "string", "minLength": 1, "description": "Service 名，被 hermes 按固定 DNS 引用" },
-        "portName": { "type": "string", "minLength": 1, "description": "端口名；probes 的 httpGet.port 指向它" }
+        "tenantHost": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Deployment 名，也是 app 标签值"
+        },
+        "tenantService": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Service 名，被 hermes 按固定 DNS 引用"
+        },
+        "portName": {
+          "type": "string",
+          "minLength": 1,
+          "description": "端口名；probes 的 httpGet.port 指向它"
+        }
       }
     },
     "serviceAccount": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["name", "create"],
+      "required": [
+        "name",
+        "create"
+      ],
       "properties": {
-        "name": { "type": "string", "minLength": 1, "description": "SA/Role/RoleBinding 三者同名" },
-        "create": { "type": "boolean" }
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "SA/Role/RoleBinding 三者同名"
+        },
+        "create": {
+          "type": "boolean"
+        }
       }
     },
     "image": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["pullPolicy", "tag", "tenant", "toolExec"],
+      "required": [
+        "pullPolicy",
+        "tag",
+        "tenant",
+        "toolExec"
+      ],
       "properties": {
-        "pullPolicy": { "type": "string", "enum": ["Always", "IfNotPresent", "Never"] },
-        "tag": { "type": "string", "description": "留空用 Chart.appVersion" },
-        "tenant": { "type": "string", "minLength": 1, "description": "宿主镜像仓库" },
-        "tenantTag": { "type": "string", "description": "只覆盖宿主镜像的 tag；留空跟随 tag。宿主与沙箱镜像可以分开升级" },
-        "toolExec": { "type": "string", "minLength": 1, "description": "沙箱执行层镜像仓库（写在租户配置里）" }
+        "pullPolicy": {
+          "type": "string",
+          "enum": [
+            "Always",
+            "IfNotPresent",
+            "Never"
+          ]
+        },
+        "tag": {
+          "type": "string",
+          "description": "留空用 Chart.appVersion"
+        },
+        "tenant": {
+          "type": "string",
+          "minLength": 1,
+          "description": "宿主镜像仓库"
+        },
+        "tenantTag": {
+          "type": "string",
+          "description": "只覆盖宿主镜像的 tag；留空跟随 tag。宿主与沙箱镜像可以分开升级"
+        },
+        "toolExec": {
+          "type": "string",
+          "minLength": 1,
+          "description": "沙箱执行层镜像仓库（写在租户配置里）"
+        }
       }
     },
     "replicaCount": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["host"],
+      "required": [
+        "host"
+      ],
       "properties": {
         "host": {
           "type": "integer",
@@ -88,28 +144,68 @@
     "middleware": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["database"],
+      "required": [
+        "database"
+      ],
       "properties": {
         "database": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["host", "port", "name", "user", "password"],
+          "required": [
+            "host",
+            "port",
+            "name",
+            "user",
+            "password"
+          ],
           "properties": {
-            "host": { "type": "string", "minLength": 1 },
-            "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
-            "name": { "type": "string", "minLength": 1 },
-            "user": { "type": "string", "minLength": 1 },
-            "password": { "type": "string", "description": "站点 env 的 DSH_PG_PASSWORD；空值仍可渲染" },
+            "host": {
+              "type": "string",
+              "minLength": 1
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "user": {
+              "type": "string",
+              "minLength": 1
+            },
+            "password": {
+              "type": "string",
+              "description": "站点 env 的 DSH_PG_PASSWORD；空值仍可渲染"
+            },
             "provision": {
               "type": "object",
               "additionalProperties": false,
               "properties": {
-                "create": { "type": "boolean", "description": "true 时本 chart 创建 dsh-pg 与 dsh-pgdata" },
-                "image": { "type": "string", "minLength": 1 },
-                "storage": { "type": "string", "minLength": 1 },
-                "storageClass": { "type": "string" },
-                "existingSecret": { "type": "string", "description": "填了就从该 Secret 取 POSTGRES_PASSWORD" },
-                "resources": { "type": "object" }
+                "create": {
+                  "type": "boolean",
+                  "description": "true 时本 chart 创建 dsh-pg 与 dsh-pgdata"
+                },
+                "image": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "storage": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "storageClass": {
+                  "type": "string"
+                },
+                "existingSecret": {
+                  "type": "string",
+                  "description": "填了就从该 Secret 取 POSTGRES_PASSWORD"
+                },
+                "resources": {
+                  "type": "object"
+                }
               }
             }
           }
@@ -119,18 +215,57 @@
     "sandbox": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["memoryLimit", "idleTimeoutMs", "startTimeoutMs", "toolTimeoutMs"],
+      "required": [
+        "memoryLimit",
+        "idleTimeoutMs",
+        "startTimeoutMs",
+        "toolTimeoutMs"
+      ],
       "properties": {
-        "memoryLimit": { "type": "string", "pattern": "^[0-9]+(Mi|Gi)$" },
-        "idleTimeoutMs": { "type": "integer", "minimum": 1 },
-        "startTimeoutMs": { "type": "integer", "minimum": 1 },
-        "toolTimeoutMs": { "type": "integer", "minimum": 1 }
+        "memoryLimit": {
+          "type": "string",
+          "pattern": "^[0-9]+(Mi|Gi)$"
+        },
+        "idleTimeoutMs": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "startTimeoutMs": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "toolTimeoutMs": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "nodeSelector": {
+          "type": "object",
+          "description": "沙箱 Pod 的 spec.nodeSelector；留空则不写，落点由 k8s 调度器按污点/亲和决定。",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "tolerations": {
+          "type": "array",
+          "description": "沙箱 Pod 的 spec.tolerations；留空则不写，节点污点照常生效（master 的 NoSchedule 会挡住沙箱）。",
+          "items": {
+            "type": "object"
+          }
+        },
+        "affinity": {
+          "type": "object",
+          "description": "沙箱 Pod 的 spec.affinity；留空则不写。"
+        }
       }
     },
     "dependencies": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["dshPublicBaseUrl", "mcpServerBaseUrl", "skillIngestUrl"],
+      "required": [
+        "dshPublicBaseUrl",
+        "mcpServerBaseUrl",
+        "skillIngestUrl"
+      ],
       "properties": {
         "dshPublicBaseUrl": {
           "type": "string",
@@ -151,36 +286,75 @@
     "secrets": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["llm", "tenant", "tenantConfig"],
+      "required": [
+        "llm",
+        "tenant",
+        "tenantConfig"
+      ],
       "properties": {
         "llm": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["existingSecret", "key", "create", "data"],
+          "required": [
+            "existingSecret",
+            "key",
+            "create",
+            "data"
+          ],
           "properties": {
-            "existingSecret": { "type": "string", "minLength": 1 },
-            "key": { "type": "string", "minLength": 1, "description": "只取这一个 key，变量名固定 DEEPSEEK_API_KEY" },
-            "create": { "type": "boolean" },
-            "data": { "type": "object" }
+            "existingSecret": {
+              "type": "string",
+              "minLength": 1
+            },
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "description": "只取这一个 key，变量名固定 DEEPSEEK_API_KEY"
+            },
+            "create": {
+              "type": "boolean"
+            },
+            "data": {
+              "type": "object"
+            }
           }
         },
         "tenant": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["existingSecret", "create", "data"],
+          "required": [
+            "existingSecret",
+            "create",
+            "data"
+          ],
           "properties": {
-            "existingSecret": { "type": "string", "minLength": 1 },
-            "create": { "type": "boolean" },
-            "data": { "type": "object" }
+            "existingSecret": {
+              "type": "string",
+              "minLength": 1
+            },
+            "create": {
+              "type": "boolean"
+            },
+            "data": {
+              "type": "object"
+            }
           }
         },
         "tenantConfig": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["existingSecret", "create"],
+          "required": [
+            "existingSecret",
+            "create"
+          ],
           "properties": {
-            "existingSecret": { "type": "string", "minLength": 1 },
-            "create": { "type": "boolean" }
+            "existingSecret": {
+              "type": "string",
+              "minLength": 1
+            },
+            "create": {
+              "type": "boolean"
+            }
           }
         }
       }
@@ -188,16 +362,37 @@
     "service": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["tenant"],
+      "required": [
+        "tenant"
+      ],
       "properties": {
         "tenant": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["type", "port", "nodePort"],
+          "required": [
+            "type",
+            "port",
+            "nodePort"
+          ],
           "properties": {
-            "type": { "type": "string", "enum": ["ClusterIP", "NodePort", "LoadBalancer"] },
-            "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
-            "nodePort": { "type": "integer", "minimum": 30000, "maximum": 32767 }
+            "type": {
+              "type": "string",
+              "enum": [
+                "ClusterIP",
+                "NodePort",
+                "LoadBalancer"
+              ]
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "nodePort": {
+              "type": "integer",
+              "minimum": 30000,
+              "maximum": 32767
+            }
           }
         }
       }
@@ -205,29 +400,70 @@
     "persistence": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["workspace", "assets"],
+      "required": [
+        "workspace",
+        "assets"
+      ],
       "properties": {
         "workspace": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["enabled", "name", "accessMode", "size", "storageClass", "keepOnDelete"],
+          "required": [
+            "enabled",
+            "name",
+            "accessMode",
+            "size",
+            "storageClass",
+            "keepOnDelete"
+          ],
           "properties": {
-            "enabled": { "type": "boolean" },
-            "name": { "type": "string", "minLength": 1 },
-            "accessMode": { "type": "string", "enum": ["ReadWriteOnce", "ReadWriteMany", "ReadOnlyMany"] },
-            "size": { "type": "string", "pattern": "^[0-9]+(Mi|Gi|Ti)$" },
-            "storageClass": { "type": "string" },
-            "keepOnDelete": { "type": "boolean" }
+            "enabled": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "accessMode": {
+              "type": "string",
+              "enum": [
+                "ReadWriteOnce",
+                "ReadWriteMany",
+                "ReadOnlyMany"
+              ]
+            },
+            "size": {
+              "type": "string",
+              "pattern": "^[0-9]+(Mi|Gi|Ti)$"
+            },
+            "storageClass": {
+              "type": "string"
+            },
+            "keepOnDelete": {
+              "type": "boolean"
+            }
           }
         },
         "assets": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["enabled", "name", "mountPath"],
+          "required": [
+            "enabled",
+            "name",
+            "mountPath"
+          ],
           "properties": {
-            "enabled": { "type": "boolean" },
-            "name": { "type": "string", "minLength": 1 },
-            "mountPath": { "type": "string", "pattern": "^/[^/]" }
+            "enabled": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "mountPath": {
+              "type": "string",
+              "pattern": "^/[^/]"
+            }
           }
         }
       }
@@ -235,28 +471,54 @@
     "config": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["cephRgwEndpoint", "mcpClientPatchConfigMap", "mcpClientPatch", "tenantConfig"],
+      "required": [
+        "cephRgwEndpoint",
+        "mcpClientPatchConfigMap",
+        "mcpClientPatch",
+        "tenantConfig"
+      ],
       "properties": {
-        "cephRgwEndpoint": { "type": "string" },
-        "mcpClientPatchConfigMap": { "type": "string", "minLength": 1 },
+        "cephRgwEndpoint": {
+          "type": "string"
+        },
+        "mcpClientPatchConfigMap": {
+          "type": "string",
+          "minLength": 1
+        },
         "mcpClientPatch": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["create", "indexJs", "mount"],
+          "required": [
+            "create",
+            "indexJs",
+            "mount"
+          ],
           "properties": {
-            "create": { "type": "boolean" },
-            "indexJs": { "type": "string" },
-            "mount": { "type": "boolean", "description": "是否挂进容器顶掉镜像自带 index.js；置 true 前 ConfigMap 必须已存在" }
+            "create": {
+              "type": "boolean"
+            },
+            "indexJs": {
+              "type": "string"
+            },
+            "mount": {
+              "type": "boolean",
+              "description": "是否挂进容器顶掉镜像自带 index.js；置 true 前 ConfigMap 必须已存在"
+            }
           }
         },
         "tenantConfig": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["volumeKind"],
+          "required": [
+            "volumeKind"
+          ],
           "properties": {
             "volumeKind": {
               "type": "string",
-              "enum": ["configMap", "secret"],
+              "enum": [
+                "configMap",
+                "secret"
+              ],
               "description": "configMap 是原清单的历史缺陷；新环境用 secret"
             }
           }
@@ -266,57 +528,138 @@
     "tenantConfig": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["auth", "model", "web", "tools", "files"],
+      "required": [
+        "auth",
+        "model",
+        "web",
+        "tools",
+        "files"
+      ],
       "properties": {
         "auth": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["oidcSecret"],
+          "required": [
+            "oidcSecret"
+          ],
           "properties": {
-            "oidcSecret": { "type": "string", "minLength": 1, "description": "正文占位；真值由 DSH_TENANT_OIDC_SECRET 覆盖" }
+            "oidcSecret": {
+              "type": "string",
+              "minLength": 1,
+              "description": "正文占位；真值由 DSH_TENANT_OIDC_SECRET 覆盖"
+            }
           }
         },
         "model": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["provider", "providerDisplayName", "baseUrl", "id", "name", "maxTokens", "contextWindow", "timeoutMs", "streamIdleTimeoutMs"],
+          "required": [
+            "provider",
+            "providerDisplayName",
+            "baseUrl",
+            "id",
+            "name",
+            "maxTokens",
+            "contextWindow",
+            "timeoutMs",
+            "streamIdleTimeoutMs"
+          ],
           "properties": {
-            "provider": { "type": "string", "minLength": 1, "description": "同时是 providers 映射的键名与 model.provider" },
-            "providerDisplayName": { "type": "string", "minLength": 1 },
-            "baseUrl": { "type": "string", "minLength": 1 },
-            "id": { "type": "string", "minLength": 1 },
-            "name": { "type": "string", "minLength": 1 },
-            "maxTokens": { "type": "integer", "minimum": 1 },
-            "contextWindow": { "type": "integer", "minimum": 1 },
-            "timeoutMs": { "type": "integer", "minimum": 1, "description": "共享通道首字节抖动 >10 秒，SDK 默认会误判超时" },
-            "streamIdleTimeoutMs": { "type": "integer", "minimum": 1 }
+            "provider": {
+              "type": "string",
+              "minLength": 1,
+              "description": "同时是 providers 映射的键名与 model.provider"
+            },
+            "providerDisplayName": {
+              "type": "string",
+              "minLength": 1
+            },
+            "baseUrl": {
+              "type": "string",
+              "minLength": 1
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "maxTokens": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "contextWindow": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "timeoutMs": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "共享通道首字节抖动 >10 秒，SDK 默认会误判超时"
+            },
+            "streamIdleTimeoutMs": {
+              "type": "integer",
+              "minimum": 1
+            }
           }
         },
         "web": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["searchApiKeyEnv"],
+          "required": [
+            "searchApiKeyEnv"
+          ],
           "properties": {
-            "searchApiKeyEnv": { "type": "string", "minLength": 1, "description": "联网搜索取哪个环境变量里的 key" }
+            "searchApiKeyEnv": {
+              "type": "string",
+              "minLength": 1,
+              "description": "联网搜索取哪个环境变量里的 key"
+            }
           }
         },
         "tools": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["mode", "maxParallelSubCalls"],
+          "required": [
+            "mode",
+            "maxParallelSubCalls"
+          ],
           "properties": {
-            "mode": { "type": "string", "enum": ["native", "both", "code"] },
-            "maxParallelSubCalls": { "type": "integer", "minimum": 1 }
+            "mode": {
+              "type": "string",
+              "enum": [
+                "native",
+                "both",
+                "code"
+              ]
+            },
+            "maxParallelSubCalls": {
+              "type": "integer",
+              "minimum": 1
+            }
           }
         },
         "files": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["writableScopes"],
+          "required": [
+            "writableScopes"
+          ],
           "properties": {
             "writableScopes": {
               "type": "array",
-              "items": { "type": "string", "enum": ["session", "user", "case", "global", "system"] },
+              "items": {
+                "type": "string",
+                "enum": [
+                  "session",
+                  "user",
+                  "case",
+                  "global",
+                  "system"
+                ]
+              },
               "description": "业务侧文件面可写作用域；须与 jeecg 侧 DSH_FILES_WRITABLE_SCOPES 一致"
             }
           }
@@ -326,99 +669,195 @@
     "probes": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["enabled", "readiness", "liveness", "startup"],
+      "required": [
+        "enabled",
+        "readiness",
+        "liveness",
+        "startup"
+      ],
       "properties": {
         "enabled": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["startup", "liveness"],
+          "required": [
+            "startup",
+            "liveness"
+          ],
           "properties": {
-            "startup": { "type": "boolean" },
-            "liveness": { "type": "boolean" }
+            "startup": {
+              "type": "boolean"
+            },
+            "liveness": {
+              "type": "boolean"
+            }
           }
         },
-        "readiness": { "$ref": "#/$defs/probe" },
-        "liveness": { "$ref": "#/$defs/probe" },
-        "startup": { "$ref": "#/$defs/probe" }
+        "readiness": {
+          "$ref": "#/$defs/probe"
+        },
+        "liveness": {
+          "$ref": "#/$defs/probe"
+        },
+        "startup": {
+          "$ref": "#/$defs/probe"
+        }
       }
     },
     "resources": {
       "type": "object",
       "description": "requests.cpu + requests.memory + limits.memory 必填；limits.cpu 刻意不配",
       "additionalProperties": false,
-      "required": ["tenant"],
+      "required": [
+        "tenant"
+      ],
       "properties": {
         "tenant": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["requests", "limits"],
+          "required": [
+            "requests",
+            "limits"
+          ],
           "properties": {
             "requests": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["cpu", "memory"],
+              "required": [
+                "cpu",
+                "memory"
+              ],
               "properties": {
-                "cpu": { "type": ["string", "number"] },
-                "memory": { "type": "string" }
+                "cpu": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "memory": {
+                  "type": "string"
+                }
               }
             },
             "limits": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["memory"],
+              "required": [
+                "memory"
+              ],
               "properties": {
-                "cpu": { "type": ["string", "number"] },
-                "memory": { "type": "string" }
+                "cpu": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "memory": {
+                  "type": "string"
+                }
               }
             }
           }
         }
       }
     },
-    "podSecurityContext": { "type": "object" },
-    "containerSecurityContext": { "type": "object" },
+    "podSecurityContext": {
+      "type": "object"
+    },
+    "containerSecurityContext": {
+      "type": "object"
+    },
     "strategy": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["type", "rollingUpdate"],
+      "required": [
+        "type",
+        "rollingUpdate"
+      ],
       "properties": {
-        "type": { "type": "string", "enum": ["RollingUpdate", "Recreate"] },
-        "rollingUpdate": { "type": "object" }
+        "type": {
+          "type": "string",
+          "enum": [
+            "RollingUpdate",
+            "Recreate"
+          ]
+        },
+        "rollingUpdate": {
+          "type": "object"
+        }
       }
     },
     "dnsConfig": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["enabled", "ndots"],
+      "required": [
+        "enabled",
+        "ndots"
+      ],
       "properties": {
-        "enabled": { "type": "boolean", "description": "关掉等于把 2026-11-16 修掉的 DNS bug 装回去" },
-        "ndots": { "type": "string", "pattern": "^[0-9]+$", "description": "必须是字符串；默认 \"1\"" }
+        "enabled": {
+          "type": "boolean",
+          "description": "关掉等于把 2026-11-16 修掉的 DNS bug 装回去"
+        },
+        "ndots": {
+          "type": "string",
+          "pattern": "^[0-9]+$",
+          "description": "必须是字符串；默认 \"1\""
+        }
       }
     },
-    "nodeSelector": { "type": "object" },
-    "tolerations": { "type": "array" },
-    "affinity": { "type": "object" },
-    "topologySpreadConstraints": { "type": "array" },
-    "podAnnotations": { "type": "object" },
-    "podLabels": { "type": "object" },
+    "nodeSelector": {
+      "type": "object"
+    },
+    "tolerations": {
+      "type": "array"
+    },
+    "affinity": {
+      "type": "object"
+    },
+    "topologySpreadConstraints": {
+      "type": "array"
+    },
+    "podAnnotations": {
+      "type": "object"
+    },
+    "podLabels": {
+      "type": "object"
+    },
     "skillIngest": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["secretName", "key"],
+      "required": [
+        "secretName",
+        "key"
+      ],
       "properties": {
-        "secretName": { "type": "string", "minLength": 1 },
-        "key": { "type": "string", "minLength": 1 },
-        "optional": { "type": "boolean" }
+        "secretName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "optional": {
+          "type": "boolean"
+        }
       },
       "description": "技能入库共享令牌所在的 Secret（键默认 token）。不可省略：缺席时 tool-skill-publish 拒绝启动。"
     },
-    "extraEnv": { "type": "array" },
+    "extraEnv": {
+      "type": "array"
+    },
     "validation": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["failOnMissing"],
+      "required": [
+        "failOnMissing"
+      ],
       "properties": {
-        "failOnMissing": { "type": "boolean" }
+        "failOnMissing": {
+          "type": "boolean"
+        }
       }
     }
   },
@@ -426,23 +865,58 @@
     "probe": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["httpGet"],
+      "required": [
+        "httpGet"
+      ],
       "properties": {
         "httpGet": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["path", "port", "scheme"],
+          "required": [
+            "path",
+            "port",
+            "scheme"
+          ],
           "properties": {
-            "path": { "type": "string", "minLength": 1 },
-            "port": { "type": ["string", "integer"] },
-            "scheme": { "type": "string", "enum": ["HTTP", "HTTPS"] }
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "port": {
+              "type": [
+                "string",
+                "integer"
+              ]
+            },
+            "scheme": {
+              "type": "string",
+              "enum": [
+                "HTTP",
+                "HTTPS"
+              ]
+            }
           }
         },
-        "initialDelaySeconds": { "type": "integer", "minimum": 0 },
-        "periodSeconds": { "type": "integer", "minimum": 1 },
-        "timeoutSeconds": { "type": "integer", "minimum": 1 },
-        "successThreshold": { "type": "integer", "minimum": 1 },
-        "failureThreshold": { "type": "integer", "minimum": 1 }
+        "initialDelaySeconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "periodSeconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "timeoutSeconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "successThreshold": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "failureThreshold": {
+          "type": "integer",
+          "minimum": 1
+        }
       }
     }
   }

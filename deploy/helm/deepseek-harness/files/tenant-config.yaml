@@ -79,6 +79,23 @@ sandbox:
   idleTimeoutMs: {{ .Values.sandbox.idleTimeoutMs }}
   startTimeoutMs: {{ .Values.sandbox.startTimeoutMs }}
   toolTimeoutMs: {{ .Values.sandbox.toolTimeoutMs }}
+  {{- /*
+  沙箱 Pod 的调度约束：三项都为空时这里一行都不写，Pod spec 里就不会出现
+  tolerations / nodeSelector / affinity —— 落点完全交给 k8s 调度器，节点污点
+  （含 master / control-plane 的 NoSchedule）照常生效。需要放宽或收紧时由站点 values 给值。
+  */}}
+  {{- with .Values.sandbox.nodeSelector }}
+  nodeSelector:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.sandbox.tolerations }}
+  tolerations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.sandbox.affinity }}
+  affinity:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 
 # 每次 MCP 工具调用带的 _meta：键名必须是 jeecg-mcp-server 认的那三个
 mcpMeta:
