@@ -240,14 +240,14 @@
         },
         "nodeSelector": {
           "type": "object",
-          "description": "沙箱 Pod 的 spec.nodeSelector；留空则不写，落点由 k8s 调度器按污点/亲和决定。",
+          "description": "沙箱 Pod 的 spec.nodeSelector；留空则不写。",
           "additionalProperties": {
             "type": "string"
           }
         },
         "tolerations": {
           "type": "array",
-          "description": "沙箱 Pod 的 spec.tolerations；留空则不写，节点污点照常生效（master 的 NoSchedule 会挡住沙箱）。",
+          "description": "沙箱 Pod 的 spec.tolerations；留空则不写，节点污点照常生效。",
           "items": {
             "type": "object"
           }
@@ -354,6 +354,10 @@
             },
             "create": {
               "type": "boolean"
+            },
+            "data": {
+              "type": "string",
+              "description": "整份 tenant.config.yaml 正文；给了就用它，不再用 files/tenant-config.yaml 渲染"
             }
           }
         }
@@ -463,6 +467,10 @@
             "mountPath": {
               "type": "string",
               "pattern": "^/[^/]"
+            },
+            "systemRootInVolume": {
+              "type": "boolean",
+              "description": "系统层（<mountPath>/system）是否也放进这块只读共享卷；默认 false，systemRoot 落每环境可写卷、由 dsh 启动自建"
             }
           }
         }
@@ -841,6 +849,14 @@
         },
         "optional": {
           "type": "boolean"
+        },
+        "create": {
+          "type": "boolean",
+          "description": "true 时本 chart 自己造这份 Secret（凭据放外置 values）"
+        },
+        "data": {
+          "type": "object",
+          "description": "create=true 时写入的键值"
         }
       },
       "description": "技能入库共享令牌所在的 Secret（键默认 token）。不可省略：缺席时 tool-skill-publish 拒绝启动。"

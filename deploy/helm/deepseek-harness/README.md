@@ -24,7 +24,7 @@ DSH 多租户宿主的部署单元：一个 `Deployment`（`dsh-tenant` 宿主�
 | 命名空间 | `namespace` 值，默认 `dsh`；宿主与沙箱 Pod 同命名空间（Role 是命名空间级的，不能跨 ns） |
 | PostgreSQL | `middleware.database.*` 指向的库先可用；`provision.create=true` 时才由 chart 建 `dsh-pg` + PVC `dsh-pgdata` |
 | 工作区 PVC | `persistence.workspace.enabled=true` 时由 chart 建，需要支持 `ReadWriteMany` 的 StorageClass（默认 `rook-cephfs`）；`keepOnDelete=true` 保证卸载不回收数据。chart 只建 PVC 不建目录，里面要有 `.dsh/tools`、`.dsh/users`、`.dsh/tenants`、`.dsh/archive` |
-| 资产 PVC | `persistence.assets.enabled=true`（默认）时，`persistence.assets.name` 那块 RWX PVC 必须先存在：它由中间件发布建，整块**只读**挂在 `persistence.assets.mountPath`（默认 `/opt/assets`），卷根下要已有 Python 运行时、系统层与字体（参考布局 `pyenv/`、`system/`、`fonts/`）。唯一可写例外是宿主的 `<mountPath>/system/skills`（平台启用系统技战法时装技能的地方）。置 false 则运行时与系统层退回工作区 claim，删租户时会一起丢 |
+| 资产 PVC | `persistence.assets.enabled=true`（默认）时，`persistence.assets.name` 那块 RWX PVC 必须先存在：它由中间件发布建，整块**只读**挂在 `persistence.assets.mountPath`（默认 `/opt/assets`），卷根下要已有只读制品 `pyenv/`（Python 运行时）与 `fonts/`（OnlyOffice 中文字体）。系统层默认**不在**卷里：`systemRoot` 落每套环境自己的可写卷（`/opt/dsh/.dsh/system`），由 dsh 启动时自建，避免多套环境共用同一技能库。`persistence.assets.systemRootInVolume=true` 才回到旧布局（`systemRoot=<mountPath>/system`，并额外给 `<mountPath>/system/skills` 一个可写挂载）。置 `enabled=false` 则 Python 运行时退回工作区 claim（那里没有解释器，等于不提供 Python 能力） |
 | Secret `dsh-llm-secret` | 键 `DEEPSEEK_API_KEY`；chart 只在 `secrets.llm.create=true` 时创建 |
 | Secret `dsh-tenant-secret` | 整份 `envFrom` 注入，键见下文「Secret 清单」；chart 只在 `secrets.tenant.create=true` 时创建 |
 | 镜像 tag | `image.tag`，形如 `ai-icac-dsh-v1.0.23`；留空回退 `Chart.appVersion`。宿主镜像 `dsh-tenant`，沙箱镜像 `dsh-tool-exec`（后者写进租户配置，不在 Deployment 里）；`image.tenantTag` 只覆盖宿主镜像的 tag，用于「只改了宿主代码」的发布 |

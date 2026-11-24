@@ -50,7 +50,7 @@ serviceAccount:
 image:
   pullPolicy: IfNotPresent
   # 留空用 Chart.appVersion。注意本仓镜像的真实 tag 形态是 ai-icac-dsh-v<版本>，
-  # 独立部署请显式给 --set image.tag=ai-icac-dsh-v1.0.23（站点部署由 TAG 注入）。
+  # 独立部署在站点 values 里显式给 image.tag / image.tenantTag（如 ai-icac-dsh-v1.0.30）。
   tag: ""
   # 宿主进程镜像（Deployment 的容器镜像）。
   tenant: dsh-tenant
@@ -106,32 +106,6 @@ sandbox:
   # 单次工具调用预算：长任务（装依赖、跑测试）要留够。
   toolTimeoutMs: 600000
 
-  # 调度约束：三项留空时写进租户配置的 sandbox 段里一个键都不出现，沙箱 Pod 的 spec 也没有
-  # tolerations / nodeSelector / affinity（也不写 nodeName），落点完全由 k8s 调度器按集群策略决定。
-  #
-  # 这一条曾经是没有开关的：provider 里硬编码 `tolerations: [{ operator: 'Exists' }]`（容忍一切
-  # 污点），单节点集群看不出问题，多节点集群里 master / control-plane 的 NoSchedule 会被无视，
-  # 沙箱因此被调度到控制面节点上。现在只有站点显式给值才会写进 Pod spec。
-  #
-  # 例：把沙箱限制到专用节点池（那些节点带专用污点）
-  #   nodeSelector:
-  #     dsh.io/sandbox: "true"
-  #   tolerations:
-  #     - key: dedicated
-  #       operator: Equal
-  #       value: sandbox
-  #       effect: NoSchedule
-  # 例：让沙箱与宿主同节点（宿主 Deployment 已带 app=dsh-tenant-host 标签）
-  #   affinity:
-  #     podAffinity:
-  #       requiredDuringSchedulingIgnoredDuringExecution:
-  #         - labelSelector:
-  #             matchLabels: { app: dsh-tenant-host }
-  #           topologyKey: kubernetes.io/hostname
-  nodeSelector: {}
-  tolerations: []
-  affinity: {}
-
 # -----------------------------------------------------------------------------
 # 跨仓 / 对外地址
 # -----------------------------------------------------------------------------
@@ -160,6 +134,9 @@ skillIngest:
   key: token
   # 允许 Secret 缺席：缺席时宿主仍能起来，只是 tool-skill-publish 会拒绝启动并报明原因
   optional: true
+  # create=true 时本 chart 自己造这份 Secret（测试环境全走 helm 的做法）
+  create: false
+  data: {}
 
 # -----------------------------------------------------------------------------
 # Secret
@@ -224,15 +201,21 @@ persistence:
     storageClass: rook-cephfs
     # PVC 不随 helm uninstall 删除：里面是用户案件数据，删了不可恢复。
     keepOnDelete: true
-  # 长期共享资产卷：只承接 Python 运行时与系统层（技能、库、字体），不随租户增删。
+  # 长期共享资产卷：只承接只读制品（Python 运行时、字体），不随租户增删。
   # ← 本 chart 只引用，不创建 PVC/PV：那块卷与它的静态 PV 由中间件发布声明
   #   （deploy/helm/middleware 的 sharedAssets），因为 fsName/pool/subvolume 是存储侧知识。
   assets:
     enabled: true
     name: shared-assets
-    # 卷的挂载点。卷内有什么由程序自己认（files/tenant-config.yaml 的 pythonRoot /
-    # systemRoot），参考布局是 pyenv/、system/、fonts/；换布局只改程序配置，不动 chart。
+    # 卷的挂载点。卷里有 pyenv/（Python 运行时）与 fonts/（OnlyOffice 中文字体）；
+    # 布局是程序的知识，由 files/tenant-config.yaml 的 pythonRoot 声明，chart 只给挂载点。
     mountPath: /opt/assets
+    # 系统层（systemRoot）是否也落在这块共享只读卷里。
+    # 默认 false：系统层是可写状态——平台装技能写 <systemRoot>/skills，两套环境若共用同一目录
+    # 会互相污染。默认让它归每套环境自己的可写卷，由 dsh 启动时自建（tenant-admin 的 mkdirAll），
+    # 于是共享卷里只剩只读制品，部署侧不需要预置任何子目录。
+    # 置 true 回到旧布局：systemRoot = <mountPath>/system，并额外给 system/skills 一个可写挂载。
+    systemRootInVolume: false
 
 # -----------------------------------------------------------------------------
 # 配置挂载

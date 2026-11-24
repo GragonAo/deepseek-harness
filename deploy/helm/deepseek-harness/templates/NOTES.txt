@@ -8,12 +8,13 @@ deepseek-harness 已部署到 {{ .Values.namespace }}；镜像 {{ include "dsh.i
 {{- end }}
 
    补法：helm upgrade {{ .Release.Name }} {{ .Chart.Name }} -n {{ .Values.namespace }} --reuse-values \
-     --set middleware.database.password='<PG 密码>' --set dependencies.dshPublicBaseUrl='http://<站点地址>:<端口>'
-   或把凭据放进 Secret（见末尾清单）后置 secrets.*.existingSecret；渲染期就拒绝空值：--set validation.failOnMissing=true
+     -f values/harness.yaml -f values/secrets-harness.yaml
+   凭据写在 secrets-harness.yaml 里（或放进 Secret 后置 secrets.*.existingSecret）；
+   渲染期就拒绝空值：values 里写 validation.failOnMissing: true
 {{- end }}
 {{- if and (eq .Values.config.tenantConfig.volumeKind "configMap") .Values.secrets.tenantConfig.create }}
 
-⚠ 租户配置卷按 **ConfigMap** 挂，但本 chart 建的是同名 **Secret**：集群里没有 ConfigMap {{ .Values.namespace }}/{{ .Values.secrets.tenantConfig.existingSecret }} 时 Pod 卡在 ContainerCreating；新环境请加 --set config.tenantConfig.volumeKind=secret。
+⚠ 租户配置卷按 **ConfigMap** 挂，但本 chart 建的是同名 **Secret**：集群里没有 ConfigMap {{ .Values.namespace }}/{{ .Values.secrets.tenantConfig.existingSecret }} 时 Pod 卡在 ContainerCreating；新环境请在 values 里设 config.tenantConfig.volumeKind: secret。
 {{- end }}
 
 已创建：Deployment/{{ .Values.names.tenantHost }}（replicas {{ .Values.replicaCount.host }}，strategy {{ .Values.strategy.type }}）、Service/{{ .Values.names.tenantService }}（{{ .Values.service.tenant.type }}{{ if and (eq .Values.service.tenant.type "NodePort") .Values.service.tenant.nodePort }}:{{ .Values.service.tenant.nodePort }}{{ end }}）
@@ -33,7 +34,7 @@ deepseek-harness 已部署到 {{ .Values.namespace }}；镜像 {{ include "dsh.i
 装完请核对：
    1) PostgreSQL {{ .Values.middleware.database.host }}:{{ .Values.middleware.database.port }}（库 {{ .Values.middleware.database.name }} / 用户 {{ .Values.middleware.database.user }}）先在集群里可用；启不来先看 kubectl -n {{ .Values.namespace }} get endpoints {{ .Values.middleware.database.host }}
    2) {{ .Values.namespace }}/{{ .Values.persistence.workspace.name }} 里要有 .dsh/tools、.dsh/users、.dsh/tenants、.dsh/archive（chart 只建 PVC）
-   2b) {{ .Values.namespace }}/{{ .Values.persistence.assets.name }} 的 {{ .Values.persistence.assets.mountPath }}/system 与 {{ .Values.persistence.assets.mountPath }}/pyenv 下要有系统层与 Python 运行时（缺 pyenv 时沙箱第一次跑工具才失败；assets.enabled={{ .Values.persistence.assets.enabled }}，内容由部署包 assets/dsh-assets-<版本>.zip 灌进 CephFS）
+   2b) {{ .Values.namespace }}/{{ .Values.persistence.assets.name }} 的 {{ .Values.persistence.assets.mountPath }}/pyenv 下要有 Python 运行时（缺 pyenv 时沙箱第一次跑工具才失败；assets.enabled={{ .Values.persistence.assets.enabled }}，内容由部署包 assets/dsh-assets-<版本>.zip 灌进 CephFS）。系统层不在这块卷里（systemRootInVolume={{ .Values.persistence.assets.systemRootInVolume }}）：默认落 {{ .Values.namespace }}/{{ .Values.persistence.workspace.name }} 的 .dsh/system，由宿主启动时自建
    3) 别动 ndots：必须是字符串 "1"（当前 {{ .Values.dnsConfig.ndots }}，开关 dnsConfig.enabled={{ .Values.dnsConfig.enabled }}）
    看状态：kubectl -n {{ .Values.namespace }} rollout status deploy/{{ .Values.names.tenantHost }}；logs -f deploy/{{ .Values.names.tenantHost }}
 

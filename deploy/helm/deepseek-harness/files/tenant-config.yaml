@@ -50,10 +50,13 @@ tools:
   maxParallelSubCalls: {{ .Values.tenantConfig.tools.maxParallelSubCalls }}
 
 {{- $assets := .Values.persistence.assets }}
-{{- /* 资产卷启用时两层都从卷里认：<mountPath>/pyenv、<mountPath>/system；关掉则退回工作区
-       claim 下的旧位置。卷内布局是程序的知识，因此只在这里出现，chart 只给挂载点。 */}}
+{{- /* Python 运行时是只读制品，来自共享资产卷（<mountPath>/pyenv）；关掉资产卷则退回工作区
+       claim 下的旧位置——那里没有解释器，等于不提供 Python 能力。 */}}
 {{- $pythonRoot := ternary (printf "%s/pyenv" $assets.mountPath) "/opt/dsh/.dsh/pyenv" $assets.enabled }}
-{{- $systemRoot := ternary (printf "%s/system" $assets.mountPath) "/opt/dsh/.dsh/system" $assets.enabled }}
+{{- /* 系统层（技能）是可写状态：平台装技能写 <systemRoot>/skills。默认落每套环境自己的可写卷
+       （由 dsh 启动时自建），共享卷不承载可写状态；systemRootInVolume 才回到共享卷布局。 */}}
+{{- $systemRootInVolume := and $assets.enabled $assets.systemRootInVolume }}
+{{- $systemRoot := ternary (printf "%s/system" $assets.mountPath) "/opt/dsh/.dsh/system" $systemRootInVolume }}
 sandbox:
   backend: k8s
   namespace: {{ .Values.namespace }}
@@ -71,19 +74,15 @@ sandbox:
     virtualEnv: {{ $pythonRoot }}
     sitePackages: {{ $pythonRoot }}/lib/python3.11/site-packages
   {{- if $assets.enabled }}
-  # 资产卷整块只读挂进沙箱：卷里有什么（pyenv/、system/、fonts/）由上面两行声明，
-  # provider 不切子目录、也不解释布局。读不读某一层是程序自己的事，但必须都在。
+  # 资产卷整块只读挂进沙箱：卷里是只读制品（pyenv/、fonts/），本部署的 system 层默认不在卷里，
+  # 由上面 pythonRoot / systemRoot 两行各自声明。provider 不切子目录、也不解释布局。
   assetsClaim: {{ $assets.name }}
   assetsRoot: {{ $assets.mountPath }}
   {{- end }}
   idleTimeoutMs: {{ .Values.sandbox.idleTimeoutMs }}
   startTimeoutMs: {{ .Values.sandbox.startTimeoutMs }}
   toolTimeoutMs: {{ .Values.sandbox.toolTimeoutMs }}
-  {{- /*
-  沙箱 Pod 的调度约束：三项都为空时这里一行都不写，Pod spec 里就不会出现
-  tolerations / nodeSelector / affinity —— 落点完全交给 k8s 调度器，节点污点
-  （含 master / control-plane 的 NoSchedule）照常生效。需要放宽或收紧时由站点 values 给值。
-  */}}
+  {{- /* 调度约束：三项为空时一行都不写 —— 沙箱落点完全交给 k8s 调度器，节点污点照常生效。 */}}
   {{- with .Values.sandbox.nodeSelector }}
   nodeSelector:
     {{- toYaml . | nindent 4 }}
