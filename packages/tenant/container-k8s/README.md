@@ -35,7 +35,7 @@ Kubernetes 租户容器运行时：每个 (租户, 用户) 一个裸沙箱 Pod�
 
 ## 配置
 
-`namespace` 与 `image` 必填，且在加载时校验。每次 `kubectl` 调用都限定到 `namespace`，provider 不在别处创建、读取或删除沙箱 Pod，因此一个 provider 实例在其整个存活期内只在一个 namespace 中工作。每个集群都拥有的四个 namespace（`default`、`kube-system`、`kube-public`、`kube-node-lease`）在加载时被拒绝：它们在任何集群上都是错的，且仅凭配置即可判定。属于某个集群的名字——业务 namespace、某存储组件的 namespace——被有意排除在外，因为本包无法知道它们；在这些名字上让错误取值无害的是集群：它为宿主 ServiceAccount 准备的 Role 只够到一个 namespace。其余全部可选并带 schema 默认值：`kubectlBinary`、`imagePullPolicy`、`toolExecPort`、`workDir`、`caseReadOnly`、`usersReadOnly`、`usersRoot`、`systemRoot`、`toolsRoot`、`pythonRoot`、`assetMounts`、`assetsClaim`、`assetsRoot`、`command`、`env`、`idleTimeoutMs`、`maxOutputBytes`、`sandboxCacheTtlMs`、`memoryLimit`、`cpuLimit`，以及 `cliTimeoutMs` / `startTimeoutMs` / `readyPollMs` 三个上限。
+`namespace` 与 `image` 必填，且在加载时校验。每次 `kubectl` 调用都限定到 `namespace`，provider 不在别处创建、读取或删除沙箱 Pod，因此一个 provider 实例在其整个存活期内只在一个 namespace 中工作。每个集群都拥有的四个 namespace（`default`、`kube-system`、`kube-public`、`kube-node-lease`）在加载时被拒绝：它们在任何集群上都是错的，且仅凭配置即可判定。属于某个集群的名字——业务 namespace、某存储组件的 namespace——被有意排除在外，因为本包无法知道它们；在这些名字上让错误取值无害的是集群：它为宿主 ServiceAccount 准备的 Role 只够到一个 namespace。其余全部可选并带 schema 默认值：`kubectlBinary`、`imagePullPolicy`、`toolExecPort`、`workDir`、`caseReadOnly`、`usersReadOnly`、`usersRoot`、`systemRoot`、`toolsRoot`、`pythonRoot`、`assetMounts`、`assetsClaim`、`assetsRoot`、`command`、`env`、`idleTimeoutMs`、`maxOutputBytes`、`sandboxCacheTtlMs`、`memoryLimit`、`cpuLimit`、`nodeSelector`、`tolerations`、`affinity`，以及 `cliTimeoutMs` / `startTimeoutMs` / `readyPollMs` 三个上限。
 
 `caseReadOnly` 与 `usersReadOnly` 默认都为真：`/case` 是一个案件下所有用户共用的工作目录，`/global` 是该 subject 的跨案件工作目录，两者都由业务侧写入，沙箱只是读取方。让它们可写意味着一个用户的沙箱能改到同案件其他用户的输入。默认只读时，想改这两棵树的沙箱侧写入会以权限错误失败，这是有意的：产物与技能应当走业务侧的管理接口或工具。`<workspaceRoot>/users/<subject>/work`（`/workspace`）、`<workspaceRoot>/users/<subject>/sessions`（`/sessions`）与容器本地的工作目录仍然可写。
 
@@ -74,6 +74,12 @@ None, as the provider moves commands into a Pod and returns their stdout, stderr
 #### KV Cache effect
 
 无直接失效；请求组装属于本 provider 从不触碰的插件。
+
+调度完全交给集群：provider 不写 `spec.nodeName`，默认也不写 `tolerations` / `nodeSelector` /
+`affinity`。因此节点污点照常生效——多节点集群里 master / control-plane 的
+`node-role.kubernetes.io/control-plane:NoSchedule` 会把沙箱挡在控制面节点之外，与其它工作负载一致。
+需要放宽或收紧落点时由 `nodeSelector` / `tolerations` / `affinity` 显式声明，这三项直接写进 Pod spec
+并参与 spec 指纹：改配置会让运行中的沙箱在下次 exec 时被按新 spec 重建。
 
 ## Known Limitations and Deferred Work
 

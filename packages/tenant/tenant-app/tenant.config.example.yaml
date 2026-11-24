@@ -92,6 +92,18 @@ sandbox:
 #   toolTimeoutMs: 600000
 #   idleTimeoutMs: 900000
 #   startTimeoutMs: 180000
+#
+#   # 调度约束：三项都可省略。省略时沙箱 Pod 的 spec 里不出现 tolerations / nodeSelector /
+#   # affinity（也不写 nodeName），落点完全交给 k8s 调度器——多节点集群里 master /
+#   # control-plane 的 NoSchedule 污点会把沙箱挡在控制面节点之外，与其它工作负载一致。
+#   # nodeSelector:
+#   #   dsh.io/sandbox: 'true'
+#   # tolerations:
+#   #   - { key: dedicated, operator: Equal, value: sandbox, effect: NoSchedule }
+#   # affinity:
+#   #   nodeAffinity:
+#   #     requiredDuringSchedulingIgnoredDuringExecution:
+#   #       nodeSelectorTerms: [{ matchExpressions: [{ key: dsh.io/pool, operator: In, values: [sandbox] }] }]
 
 # 一个 MCP 服务器挂成一块 mcp-client 插件，工具以 mcp__<serverName>__<原工具名> 注册。
 # `headers` 是认证：客户端把它附在每个 MCP 请求上，值只能来自这份配置文件。

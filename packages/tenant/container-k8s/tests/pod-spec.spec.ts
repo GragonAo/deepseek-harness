@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Kubernetes 沙箱 provider 纯规划层的行为：挂载约定、命名规则、指纹，
  * 以及从观测到的 Pod 状态到一句说明的映射。这些都是「答错时只会悄悄出错、
  * 不会大声崩掉」的决定，所以在这里钉死。
@@ -331,6 +331,47 @@ describe('pod assembly', () => {
     const a = buildSandboxPod({ namespace: 'dsh', image: 'i', imagePullPolicy: 'IfNotPresent', podName: 'p', command: ['c'], mounts, env: { B: '2', A: '1' }, toolExecPort: 1, workDir: WORK_DIR })
     const b = buildSandboxPod({ namespace: 'dsh', image: 'i', imagePullPolicy: 'IfNotPresent', podName: 'p', command: ['c'], mounts, env: { A: '1', B: '2' }, toolExecPort: 1, workDir: WORK_DIR })
     expect(a.fingerprint).toBe(b.fingerprint)
+  })
+})
+
+describe('沙箱调度', () => {
+  const WORK_DIR = '/tmp/work'
+  const mounts = sandboxMounts(config(), tenantScope('/ws'), 'u')
+  const specOf = (scheduling?: Parameters<typeof buildSandboxPod>[0]['scheduling']) => buildSandboxPod({
+    namespace: 'dsh', image: 'i', imagePullPolicy: 'IfNotPresent', podName: 'p', command: ['c'],
+    mounts, env: {}, toolExecPort: 8642, workDir: WORK_DIR,
+    ...(scheduling !== undefined ? { scheduling } : {}),
+  }).spec.spec as Record<string, unknown>
+
+  it('默认不写 tolerations，节点污点（含 master 的 NoSchedule）照常生效', () => {
+    // 过去这里硬编码 `tolerations: [{ operator: 'Exists' }]`：容忍一切污点，多节点集群里
+    // 沙箱会被调度到 master 上。默认必须是「什么都不写」。
+    const spec = specOf()
+    expect(spec.tolerations).toBeUndefined()
+    expect(spec.nodeSelector).toBeUndefined()
+    expect(spec.affinity).toBeUndefined()
+    // 也绝不写 nodeName：落点完全由 k8s 调度器决定。
+    expect(spec.nodeName).toBeUndefined()
+  })
+
+  it('站点显式给出调度约束时才写进 spec', () => {
+    const spec = specOf({
+      nodeSelector: { 'dsh.io/sandbox': 'true' },
+      tolerations: [{ key: 'dedicated', operator: 'Equal', value: 'sandbox', effect: 'NoSchedule' }],
+      affinity: { nodeAffinity: { requiredDuringSchedulingIgnoredDuringExecution: { nodeSelectorTerms: [] } } },
+    })
+    expect(spec.nodeSelector).toEqual({ 'dsh.io/sandbox': 'true' })
+    expect(spec.tolerations).toEqual([{ key: 'dedicated', operator: 'Equal', value: 'sandbox', effect: 'NoSchedule' }])
+    expect(spec.affinity).toHaveProperty('nodeAffinity')
+  })
+
+  it('调度约束进指纹：改了 tolerations 就是另一个沙箱', () => {
+    const plain = buildSandboxPod({ namespace: 'dsh', image: 'i', imagePullPolicy: 'IfNotPresent', podName: 'p', command: ['c'], mounts, env: {}, toolExecPort: 8642, workDir: WORK_DIR })
+    const tolerant = buildSandboxPod({
+      namespace: 'dsh', image: 'i', imagePullPolicy: 'IfNotPresent', podName: 'p', command: ['c'], mounts, env: {},
+      toolExecPort: 8642, workDir: WORK_DIR, scheduling: { tolerations: [{ operator: 'Exists' }] },
+    })
+    expect(plain.fingerprint).not.toBe(tolerant.fingerprint)
   })
 })
 

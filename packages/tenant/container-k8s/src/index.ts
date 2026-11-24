@@ -343,6 +343,25 @@ export interface Config {
    * 只是写法换成 quantity：`2` 表示两核。
    */
   cpuLimit?: number
+  /**
+   * 沙箱 Pod 的节点标签选择器，形状同 k8s `spec.nodeSelector`。
+   *
+   * 省略（默认）即不写：沙箱由调度器按集群常规规则落点，与其它工作负载一致。
+   */
+  nodeSelector?: Record<string, string>
+  /**
+   * 沙箱 Pod 容忍的污点，形状同 k8s `spec.tolerations`。
+   *
+   * 省略（默认）即不写，节点污点照常生效：多节点集群里 master / control-plane 通常带
+   * `node-role.kubernetes.io/control-plane:NoSchedule`，配一个 `[{ operator: 'Exists' }]`
+   * 就等于允许沙箱落到控制面节点上。要无视某类污点必须由站点显式声明。
+   */
+  tolerations?: Record<string, unknown>[]
+  /**
+   * 沙箱 Pod 的亲和性，形状同 k8s `spec.affinity`。省略（默认）即不写；
+   * 「沙箱与宿主同节点」这类约束用 `podAffinity` 显式表达，而不是由 provider 猜。
+   */
+  affinity?: Record<string, unknown>
 }
 
 /** 运行中的沙箱 Pod 暴露给 host 的事实。 */
@@ -652,6 +671,13 @@ export class K8sContainerRuntime extends ContainerRuntime {
     maxOutputBytes: z.natural().min(1).default(DEFAULT_MAX_OUTPUT_BYTES),
     memoryLimit: z.string(),
     cpuLimit: z.natural().min(1),
+    // 沙箱 Pod 的调度约束：默认一个都不写，于是集群的污点与调度策略照常生效。
+    // 三处都显式 `.default(undefined)`，理由与上面的 pythonEnv 相同：Schemastery 会把省略掉的
+    // 对象/数组补成 `{}` / `[]`，那样会给每个 Pod 写进一个空 nodeSelector 与空 affinity，
+    // 而它们进 spec 指纹，会让「改配置」与「没改配置」两类部署互不认账。
+    nodeSelector: z.dict(z.string()).default(undefined as unknown as Record<string, string>),
+    tolerations: z.array(z.any()).default(undefined as unknown as Record<string, unknown>[]),
+    affinity: z.any().default(undefined as unknown as Record<string, unknown>),
   })
 
   private readonly config: Config
@@ -1081,6 +1107,19 @@ export class K8sContainerRuntime extends ContainerRuntime {
       toolExecPort: this.toolExecPort,
       workDir: this.workDir,
       ...(resources !== undefined ? { resources } : {}),
+      // 调度约束原样来自配置：一项都没配时连 `scheduling` 都不给，
+      // Pod spec 里就不会出现 tolerations / nodeSelector / affinity 任何一个键。
+      ...(this.config.nodeSelector !== undefined ||
+        this.config.tolerations !== undefined ||
+        this.config.affinity !== undefined
+        ? {
+          scheduling: {
+            ...(this.config.nodeSelector !== undefined ? { nodeSelector: this.config.nodeSelector } : {}),
+            ...(this.config.tolerations !== undefined ? { tolerations: this.config.tolerations } : {}),
+            ...(this.config.affinity !== undefined ? { affinity: this.config.affinity } : {}),
+          },
+        }
+        : {}),
     })
     spec.metadata.annotations['dsh.dev/spec-fingerprint'] = fingerprint
     spec.metadata.annotations['dsh.dev/tenant'] = tenantId

@@ -176,6 +176,41 @@ class Reader {
     return value
   }
 
+  /**
+   * 可选的对象数组，元素原样返回。
+   *
+   * 沙箱的 `tolerations` 用它：每一项的形状由 k8s 定义（`key`/`operator`/`value`/`effect`/
+   * `tolerationSeconds`，除 `operator` 外都可省略），逐字段建模只会让两种定义慢慢漂开，
+   * 因此这里只校验「是数组」「元素是对象」。
+   * @param key - 字段名。
+   * @returns 对象数组；字段缺失时为 `undefined`。
+   */
+  optionalObjectArray(key: string): Record<string, unknown>[] | undefined {
+    const value = this.source[key]
+    if (value === undefined) return undefined
+    if (!Array.isArray(value)) throw new TenantAppConfigError(`${this.full(key)} 必须是数组`)
+    return value.map((entry, index) => {
+      if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+        throw new TenantAppConfigError(`${this.full(key)}[${index}] 必须是对象`)
+      }
+      return entry as Record<string, unknown>
+    })
+  }
+
+  /**
+   * 可选的对象（原样返回），沙箱的 `affinity` 用它。
+   * @param key - 字段名。
+   * @returns 对象；字段缺失时为 `undefined`。
+   */
+  optionalObject(key: string): Record<string, unknown> | undefined {
+    const value = this.source[key]
+    if (value === undefined) return undefined
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+      throw new TenantAppConfigError(`${this.full(key)} 必须是对象`)
+    }
+    return value as Record<string, unknown>
+  }
+
   /** 可选的数组。 */
   optionalArray(key: string): unknown[] | undefined {
     return this.source[key] === undefined ? undefined : this.array(key)
@@ -451,6 +486,8 @@ function readSandbox(reader: Reader): TenantAppConfig['sandbox'] {
     'assetsClaim', 'assetsRoot',
     'memoryLimit', 'cpuLimit',
     'cliTimeoutMs', 'statusPollMs', 'readyTimeoutMs', 'readyPollMs', 'command', 'env',
+    // 沙箱 Pod 的调度约束：默认都不配，落点由集群调度策略决定。
+    'nodeSelector', 'tolerations', 'affinity',
   ])
   return {
     backend,
@@ -479,6 +516,10 @@ function readSandbox(reader: Reader): TenantAppConfig['sandbox'] {
     ...present('statusPollMs', reader.optionalNumber('statusPollMs')),
     ...present('readyTimeoutMs', reader.optionalNumber('readyTimeoutMs')),
     ...present('readyPollMs', reader.optionalNumber('readyPollMs')),
+    // 调度约束原样透传：形状由 k8s 定义，本层只保证「是对象 / 是对象数组」。
+    ...present('nodeSelector', reader.optionalStringMap('nodeSelector')),
+    ...present('tolerations', reader.optionalObjectArray('tolerations')),
+    ...present('affinity', reader.optionalObject('affinity')),
   }
 }
 

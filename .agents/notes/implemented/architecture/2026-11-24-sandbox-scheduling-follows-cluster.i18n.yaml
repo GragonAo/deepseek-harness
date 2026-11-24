@@ -1,0 +1,6 @@
+# Bilingual-pair consistency record (docs/i18n/README.md): the git blob hash of each
+# side as of the last confirmed-consistent state. Both languages carry equal authority;
+# after editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-11-24-sandbox-scheduling-follows-cluster.md
+2026-11-24-sandbox-scheduling-follows-cluster.md: 86ee700d2f62c772727df7679b2605c9c962a9fc
+2026-11-24-sandbox-scheduling-follows-cluster.zh.md: 6ec247f37222b5639ea3389ade3536282a5f16a0

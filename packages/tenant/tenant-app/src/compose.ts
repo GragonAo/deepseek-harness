@@ -364,6 +364,11 @@ function k8sConfig(config: TenantAppConfig): Record<string, unknown> {
     ...(sandbox.startTimeoutMs !== undefined ? { startTimeoutMs: sandbox.startTimeoutMs } : {}),
     ...(sandbox.toolTimeoutMs !== undefined ? { transportTimeoutMs: sandbox.toolTimeoutMs } : {}),
     ...(sandbox.maxOutputBytes !== undefined ? { maxOutputBytes: sandbox.maxOutputBytes } : {}),
+    // 沙箱 Pod 的调度约束：一项都不配时连键都不传，Pod spec 里就不会出现
+    // tolerations / nodeSelector / affinity —— 落点完全交给集群调度策略。
+    ...(sandbox.nodeSelector !== undefined ? { nodeSelector: { ...sandbox.nodeSelector } } : {}),
+    ...(sandbox.tolerations !== undefined ? { tolerations: sandbox.tolerations.map(entry => ({ ...entry })) } : {}),
+    ...(sandbox.affinity !== undefined ? { affinity: { ...sandbox.affinity } } : {}),
   }
 }
 

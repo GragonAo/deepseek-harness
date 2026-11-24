@@ -214,6 +214,21 @@ export interface K8sSandboxConfig extends SandboxLayersConfig {
   /** 等待沙箱就绪的上限与间隔，单位毫秒。 */
   readonly readyTimeoutMs?: number
   readonly readyPollMs?: number
+  /**
+   * 沙箱 Pod 的节点标签选择器（k8s `spec.nodeSelector`）。
+   *
+   * 省略即不写：沙箱由调度器按集群常规规则落点，与其它工作负载一致。
+   */
+  readonly nodeSelector?: Readonly<Record<string, string>>
+  /**
+   * 沙箱 Pod 容忍的污点（k8s `spec.tolerations`）。
+   *
+   * 省略即不写，节点污点照常生效——多节点集群里 master / control-plane 的 `NoSchedule`
+   * 会把沙箱挡在控制面节点之外。配 `[{ operator: 'Exists' }]` 等于允许落到任何被污点的节点上。
+   */
+  readonly tolerations?: ReadonlyArray<Readonly<Record<string, unknown>>>
+  /** 沙箱 Pod 的亲和性（k8s `spec.affinity`）。省略即不写。 */
+  readonly affinity?: Readonly<Record<string, unknown>>
 }
 
 /** 文件与命令的权限策略。 */

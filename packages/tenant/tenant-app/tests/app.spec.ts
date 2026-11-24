@@ -172,6 +172,28 @@ describe('租户服务配置', () => {
     expect(config.sandbox).toMatchObject({ backend: 'k8s', memoryLimit: '8Gi', cpuLimit: 2 })
   })
 
+  it('沙箱调度约束是可选项：不配就不出现，配了原样保留', () => {
+    // 默认（不配）：provider 不写 tolerations/nodeSelector/affinity，master 的污点照常生效。
+    const plain = configFrom(K8S_MINIMAL)
+    expect(plain.sandbox).not.toHaveProperty('nodeSelector')
+    expect(plain.sandbox).not.toHaveProperty('tolerations')
+    expect(plain.sandbox).not.toHaveProperty('affinity')
+
+    const scheduled = configFrom(`${K8S_MINIMAL}  nodeSelector:\n    dsh.io/sandbox: 'true'\n  tolerations:\n    - key: dedicated\n      operator: Equal\n      value: sandbox\n      effect: NoSchedule\n  affinity:\n    nodeAffinity:\n      requiredDuringSchedulingIgnoredDuringExecution:\n        nodeSelectorTerms: []\n`)
+    expect(scheduled.sandbox).toMatchObject({
+      nodeSelector: { 'dsh.io/sandbox': 'true' },
+      tolerations: [{ key: 'dedicated', operator: 'Equal', value: 'sandbox', effect: 'NoSchedule' }],
+    })
+    expect((scheduled.sandbox as { affinity?: Record<string, unknown> }).affinity).toHaveProperty('nodeAffinity')
+  })
+
+  it('沙箱调度约束的类型写错时报出中文诊断', () => {
+    expect(() => configFrom(`${K8S_MINIMAL}  nodeSelector: dsh.io/sandbox\n`))
+      .toThrow(/配置\.sandbox\.nodeSelector 必须是对象/)
+    expect(() => configFrom(`${K8S_MINIMAL}  tolerations:\n    - operator\n`))
+      .toThrow(/配置\.sandbox\.tolerations\[0\] 必须是对象/)
+  })
+
   it('环境变量覆盖文件里的取值', () => {
     const config = configFrom(K8S_MINIMAL, {
       DSH_TENANT_HTTP_PORT: '8123',

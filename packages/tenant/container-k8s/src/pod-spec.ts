@@ -69,6 +69,24 @@ export interface SandboxResources {
   }
 }
 
+/**
+ * 沙箱 Pod 的调度约束。
+ *
+ * 一律由站点配置显式给出，provider 不做假设：不写 `nodeName`，默认也不写
+ * `tolerations` / `nodeSelector` / `affinity`，于是节点污点（尤其 master、control-plane 的
+ * `NoSchedule`）照常生效，沙箱与集群里其它工作负载走同一套调度策略。
+ *
+ * 该取值必须来自 `Config` 而不是写死：它取决于集群形态（单节点测试环境 vs 多节点生产）。
+ */
+export interface SandboxScheduling {
+  /** 节点标签选择器，形状同 k8s `spec.nodeSelector`，例如 `{ 'dsh.io/sandbox': 'true' }`。 */
+  nodeSelector?: Readonly<Record<string, string>>
+  /** 容忍的污点列表，形状同 k8s `spec.tolerations`，例如 `[{ operator: 'Exists' }]`。 */
+  tolerations?: readonly Readonly<Record<string, unknown>>[]
+  /** 亲和性，形状同 k8s `spec.affinity`。 */
+  affinity?: Readonly<Record<string, unknown>>
+}
+
 /** 决定一个沙箱 Pod 完整 spec 的全部输入。 */
 export interface SandboxPodInput {
   /** 创建 Pod 的 Kubernetes 命名空间。 */
@@ -102,6 +120,11 @@ export interface SandboxPodInput {
    * 沙箱里跑的是一条模型拼出来的命令，所以这里必须有界。
    */
   resources?: SandboxResources
+  /**
+   * 调度约束；省略表示完全交给 k8s 调度器（不写 tolerations、不钉节点、不写亲和性），
+   * 沙箱与其它 Pod 一样遵循集群的污点与调度策略。
+   */
+  scheduling?: SandboxScheduling
 }
 
 /** 一份 Pod spec：结构完整，但对象层面刻意放宽了类型。 */
@@ -254,7 +277,13 @@ export function buildSandboxPod(input: SandboxPodInput): { spec: SandboxPodSpec;
         },
       ],
       volumes: [...volumesFor(input.mounts), { name: 'tmp', emptyDir: {} }, { name: 'work', emptyDir: {} }],
-      tolerations: [{ operator: 'Exists' }],
+      // 调度交给 k8s：不写 nodeName，默认也不写 tolerations / nodeSelector / affinity。
+      // 这三项过去被硬编码成 `tolerations: [{ operator: 'Exists' }]`（容忍一切污点）：单节点测试
+      // 环境看不出问题，多节点集群里 master / control-plane 的 NoSchedule 会被无视，沙箱因此被
+      // 调度到控制面节点上，且落点与集群调度策略无关。现在只按 {@link SandboxScheduling} 写。
+      ...(input.scheduling?.nodeSelector ? { nodeSelector: input.scheduling.nodeSelector } : {}),
+      ...(input.scheduling?.tolerations ? { tolerations: input.scheduling.tolerations } : {}),
+      ...(input.scheduling?.affinity ? { affinity: input.scheduling.affinity } : {}),
     },
   }
   return { spec, fingerprint: fingerprintOf(spec) }
