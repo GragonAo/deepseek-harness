@@ -284,9 +284,30 @@ export interface SessionsApi {
    * A deployment without the registry serves histories without the block.
    * Reading history uses an attached Session or persistence inspection and
    * never resumes or publishes an Agent.
+   *
+   * `afterSeq` asks for the DELTA instead of a page: every event whose `seq` is
+   * greater than that watermark, oldest first — the recovery read a client makes
+   * when a stream stalls and it only needs the events it has not folded yet.
+   * A delta is bounded by `maxEvents` (at most
+   * `HISTORY_DELTA_MAX_EVENTS`, defaulting to that bound) rather than by
+   * message count, because one long turn's message owns arbitrarily many raw
+   * events; `hasMore` reports that the delta continues past the returned
+   * window, so the caller polls again from the last `seq` it received. A delta
+   * carries no `projections`: the caller folded a baseline before its watermark
+   * and that baseline still stands. `afterSeq` and `beforeSeq` are exclusive —
+   * one asks for what came after a watermark, the other for what came before it.
    */
-  history(request: RpcRequest<{ sessionId: SessionId; beforeSeq?: number; maxMessages?: number }>):
-  Promise<RpcResponse<{ events: HistoryEntry[]; hasMore: boolean; projections?: SessionProjectionsBlock }>>
+  history(request: RpcRequest<{
+    sessionId: SessionId
+    beforeSeq?: number
+    afterSeq?: number
+    maxMessages?: number
+    maxEvents?: number
+  }>): Promise<RpcResponse<{
+    events: HistoryEntry[]
+    hasMore: boolean
+    projections?: SessionProjectionsBlock
+  }>>
 
   /**
    * Reads a fresh advisory model directory for an ordinary session. Provider

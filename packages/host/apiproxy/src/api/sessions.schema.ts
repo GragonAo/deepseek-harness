@@ -138,11 +138,30 @@ export const sessionForkValueSchema = z.object({
   sessionId: sessionIdSchema,
 }) satisfies z.ZodType<Wire<ResponseValue<'session.fork'>>>
 
-/** session.history request payload (beforeSeq/maxMessages page backwards from the window tail). */
+/**
+ * Bound on one delta `session.history` read: the most raw events a polling
+ * client may recover in a single call, and the ceiling it may ask for.
+ *
+ * A delta closes a gap left by a stalled stream, so its useful size is "a few
+ * hundred events", not "one page of messages": a single long turn owns tens of
+ * thousands of raw events, which is why a message-count page has no upper bound
+ * at all. Capping by events keeps a recovery read kilobytes instead of
+ * megabytes; a client that fell further behind sees `hasMore` and polls again
+ * from the watermark it just advanced to.
+ */
+export const HISTORY_DELTA_MAX_EVENTS = 500
+
+/** session.history request payload (a message page backwards, or a delta after a watermark). */
 export const sessionHistoryRequestSchema = z.object({
   sessionId: sessionIdSchema,
   beforeSeq: z.number().int().nonnegative().optional(),
+  afterSeq: z.number().int().nonnegative().optional(),
   maxMessages: z.number().int().positive().optional(),
+  maxEvents: z.number().int().positive().max(HISTORY_DELTA_MAX_EVENTS).optional(),
+}).refine(payload => payload.beforeSeq === undefined || payload.afterSeq === undefined, {
+  message: 'session.history accepts beforeSeq (older page) or afterSeq (delta), not both',
+}).refine(payload => payload.maxEvents === undefined || payload.afterSeq !== undefined, {
+  message: 'maxEvents bounds a delta read and requires afterSeq',
 }) satisfies z.ZodType<Wire<RequestPayload<'session.history'>>>
 
 /** Complete provider/model selection. */

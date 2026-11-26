@@ -1,0 +1,6 @@
+# Bilingual-pair consistency record (docs/i18n/README.md): the git blob hash of each
+# side as of the last confirmed-consistent state. Both languages carry equal authority;
+# after editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/feature/2026-11-26-session-history-delta-read.md
+2026-11-26-session-history-delta-read.md: 49cd33dccec0dfbc5142d0a25c365ea5693586d9
+2026-11-26-session-history-delta-read.zh.md: 452686738e05ed349c0097a7fdc8bd2b716f3560

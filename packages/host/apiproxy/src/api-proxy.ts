@@ -96,7 +96,9 @@ import type { ApprovalOutcome, ApprovalRequestId } from '@deepseek-ai/dsh-user-a
 // `ctx.get('approval')` without a value dependency on the seam (optional composition).
 import type {} from '@deepseek-ai/dsh-user-approval'
 import { approvalResponsePayloadSchema } from './api/approvals.schema.ts'
-import { imageLimitsProjectionSchema, sessionListMetadataProjectionSchema } from './api/sessions.schema.ts'
+import {
+  HISTORY_DELTA_MAX_EVENTS, imageLimitsProjectionSchema, sessionListMetadataProjectionSchema,
+} from './api/sessions.schema.ts'
 import { questionResponsePayloadSchema } from './api/questions.schema.ts'
 import type { ClientResponse, RpcError, RpcReceipt, RpcRequest, RpcResponse } from './api/rpc.ts'
 import { RpcId } from './api/rpc.ts'
@@ -892,6 +894,43 @@ function historyPage(
       return { event, ...view === undefined ? {} : { view } }
     }),
     hasMore: page.hasMore,
+  }
+}
+
+/**
+ * The delta slice of a transcript: every event after a client watermark, oldest
+ * first, bounded by an event count rather than by messages.
+ *
+ * This is the recovery read behind a stalled stream: the caller already folded
+ * everything up to `afterSeq`, so the answer is only the gap. The bound is by
+ * events because a message page cannot bound one long turn — a single assistant
+ * message owns every tool and chunk event of that turn, which is why a
+ * `maxMessages` page of such a session runs to tens of megabytes while the gap
+ * a poller actually missed is a handful of events. `hasMore` reports that the
+ * delta continues, and the caller then polls from the last `seq` it received.
+ * @param ctx - context carrying the tool-presenter registry.
+ * @param events - the session's whole log, oldest first.
+ * @param afterSeq - watermark: only events with a greater `seq` are returned.
+ * @param maxEvents - caller's bound; clamped to {@link HISTORY_DELTA_MAX_EVENTS}.
+ * @param scope - preset scope the presenters resolve in.
+ * @returns the delta window with its views, and whether it was cut short.
+ */
+function historyDelta(
+  ctx: Context,
+  events: readonly SessionEvent[],
+  afterSeq: number,
+  maxEvents: number | undefined,
+  scope?: ScopeKey,
+): { events: HistoryEntry[]; hasMore: boolean } {
+  const limit = Math.min(maxEvents ?? HISTORY_DELTA_MAX_EVENTS, HISTORY_DELTA_MAX_EVENTS)
+  const delta = events.filter(event => event.seq > afterSeq)
+  const window = delta.slice(0, limit)
+  return {
+    events: window.map((event) => {
+      const view = viewFor(ctx, event, callId => backscanArgs(window, callId), scope)
+      return { event, ...view === undefined ? {} : { view } }
+    }),
+    hasMore: delta.length > window.length,
   }
 }
 
@@ -2750,7 +2789,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       },
 
       async history(request) {
-        const { sessionId, beforeSeq, maxMessages } = request.payload
+        const { sessionId, beforeSeq, afterSeq, maxMessages, maxEvents } = request.payload
         try {
           const source = await historySourceFor(sessionId)
           // Both awaits happen BEFORE the cut. Ensuring the recorded
@@ -2760,6 +2799,15 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           // appending, so awaiting between the two reads would pair events cut
           // at N with a baseline folded to N+1.
           const scope = await presenterScopeFor(sessionId, sourceSession(source))
+          if (afterSeq !== undefined) {
+            // A delta answers "what did I miss": no projections (the caller's
+            // baseline predates the watermark and still stands), no message
+            // pagination (the gap is bounded by events, see historyDelta), and
+            // no copy of the log — the slice is read in the same synchronous
+            // step as the events it filters.
+            const log = source.kind === 'attached' ? source.session.events : source.events
+            return ok(request, historyDelta(ctx, log, afterSeq, maxEvents, scope))
+          }
           const cut = historyCutOf(source, beforeSeq === undefined)
           const page = historyPage(ctx, cut.events, beforeSeq, maxMessages, scope)
           return ok(request, {
