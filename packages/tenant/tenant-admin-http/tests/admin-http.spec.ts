@@ -487,3 +487,45 @@ describe('TenantAdminHttp session methods', () => {
     expect(result.body.error?.code).toBe('session-index-unavailable')
   })
 })
+
+describe('TenantAdminHttp request trace', () => {
+  /**
+   * POST one management method with an explicit correlation header.
+   * @param stack - the booted assembly.
+   * @param method - management method named by the path.
+   * @param inbound - the `x-request-id` value to send, or `undefined` to send none.
+   * @returns the response, so the test can read its headers.
+   */
+  async function postWithTrace(stack: Assembly, method: string, inbound: string | undefined): Promise<Response> {
+    return await fetch(`${stack.base}${ADMIN_PATH}/${method}`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(inbound === undefined ? {} : { 'x-request-id': inbound }),
+      },
+      body: JSON.stringify({}),
+    })
+  }
+
+  it('回写调用方给的 x-request-id，401 的拒绝也带同一个', async () => {
+    const stack = await assembly()
+    const response = await postWithTrace(stack, 'tenants.list', 'caller-admin')
+    expect(response.status).toBe(401)
+    // 无凭据的拒绝同样出自这个入口，所以同样带着这次请求的 id
+    expect(response.headers.get('x-request-id')).toBe('caller-admin')
+  })
+
+  it('调用方没给 id 时新发一个，管理面照样带得回', async () => {
+    const stack = await assembly()
+    const response = await postWithTrace(stack, 'tenants.list', undefined)
+    expect(response.headers.get('x-request-id')).toMatch(/^[0-9a-f-]{36}$/u)
+  })
+
+  it('形状不合的入站 id 不被沿用', async () => {
+    const stack = await assembly()
+    const response = await postWithTrace(stack, 'tenants.list', 'bad id with spaces')
+    const stamped = response.headers.get('x-request-id')
+    expect(stamped).not.toBe('bad id with spaces')
+    expect(stamped).toMatch(/^[0-9a-f-]{36}$/u)
+  })
+})

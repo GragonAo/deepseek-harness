@@ -12,7 +12,6 @@
  * @module @deepseek-ai/dsh-tenant-admin
  */
 
-import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
@@ -22,7 +21,15 @@ import {
   TenantId,
   requireScope,
 } from '@deepseek-ai/dsh-tenant'
-import { tenantDirectories, type Tenant } from '@deepseek-ai/dsh-tenant'
+import type { Tenant } from '@deepseek-ai/dsh-tenant'
+import {
+  archiveTenantDirectories,
+  provisionDeploymentRoots,
+  provisionTenant,
+  provisionTenantDirectories,
+  provisionUserDirectories,
+} from './provisioning.ts'
+import type { ProvisioningDeps } from './provisioning.ts'
 import type { TenantRecordStore } from './store.ts'
 import type { TenantSchemaLifecycle } from './schema.ts'
 
@@ -158,8 +165,19 @@ export class TenantAdmin extends Service {
       if (this.registry.get(record.id) === undefined) this.registry.register(record)
       else this.registry.update(record)
     }
-    await this.mkdirAll(tenantDirectories({ systemRoot: this.systemRoot, pythonRoot: this.pythonRoot }))
-    for (const record of this.registry.list()) await this.bootstrapTenantDirs(record)
+    await provisionDeploymentRoots(this.provisioning)
+    for (const record of this.registry.list()) await provisionTenantDirectories(this.provisioning, record)
+  }
+
+  /** 目录供给与归档所需的部署级取值。 */
+  private get provisioning(): ProvisioningDeps {
+    return {
+      lifecycle: this.lifecycle,
+      usersRoot: this.usersRoot,
+      archiveRoot: this.archiveRoot,
+      systemRoot: this.systemRoot,
+      pythonRoot: this.pythonRoot,
+    }
   }
 
   /** Fail closed unless the ambient token carries the administrative scope. */
@@ -233,7 +251,11 @@ export class TenantAdmin extends Service {
       ...(request.network !== undefined ? { network: request.network } : {}),
       ...(request.members !== undefined ? { members: [...request.members] } : {}),
     }
-    await this.provision(record)
+    try {
+      await provisionTenant(this.provisioning, record)
+    } catch (error: unknown) {
+      throw this.provisionFailure('provision', error)
+    }
     this.registry.register(record)
     try {
       await this.store?.upsert(record)
@@ -302,7 +324,7 @@ export class TenantAdmin extends Service {
     const record = this.requireRecord(id)
     if (purge) {
       await this.lifecycle?.purge(record.id)
-      await this.archiveDirs(record)
+      await archiveTenantDirectories(this.provisioning, record)
     }
     this.registry.remove(record.id)
     try {
@@ -337,7 +359,7 @@ export class TenantAdmin extends Service {
     // The record resolves before any directory is created: an unknown tenant must
     // not leave a subject's host directories behind for a membership that failed.
     const record = this.requireRecord(id)
-    await this.bootstrapUserDirs(subject, record.workspaceRoot)
+    await provisionUserDirectories(this.provisioning, subject, record.workspaceRoot)
     return this.withMembers(id, members => members.includes(subject) ? members : [...members, subject])
   }
 
@@ -365,7 +387,7 @@ export class TenantAdmin extends Service {
     if (this.usersRoot === undefined) {
       throw new TenantAdminError('invalid-input', 'usersRoot is not configured; cannot bootstrap user directories')
     }
-    await this.bootstrapUserDirs(subject)
+    await provisionUserDirectories(this.provisioning, subject)
     return { root: join(this.usersRoot, subject) }
   }
 
@@ -396,107 +418,6 @@ export class TenantAdmin extends Service {
       throw this.provisionFailure('persist', error)
     }
     return members
-  }
-
-  /** Provision one record's storage partition and host directories. */
-  private async provision(record: Tenant): Promise<void> {
-    try {
-      await this.lifecycle?.provision(record.id)
-      await this.bootstrapTenantDirs(record)
-    } catch (error: unknown) {
-      throw this.provisionFailure('provision', error)
-    }
-  }
-
-  /** Create a tenant's host directories plus every member's host directories. */
-  private async bootstrapTenantDirs(record: Tenant): Promise<void> {
-    await this.mkdirAll(tenantDirectories({
-      dataRoot: record.dataRoot,
-      workspaceRoot: record.workspaceRoot,
-      toolsRoot: record.toolsRoot,
-      usersRoot: this.usersRoot,
-      archiveRoot: this.archiveRoot,
-      systemRoot: this.systemRoot,
-      pythonRoot: this.pythonRoot,
-      members: record.members,
-    }))
-  }
-
-  /**
-   * Create every directory a layout list names, each with its parents.
-   *
-   * @param dirs - the directories to create.
-   */
-  private async mkdirAll(dirs: readonly string[]): Promise<void> {
-    await Promise.all(dirs.map(dir => fs.mkdir(dir, { recursive: true })))
-  }
-
-  /**
-   * Create one subject's host directories: the per-tenant case workspace the
-   * sandbox mounts at `/workspace`, and the `/global` tier directories under
-   * `usersRoot`. Both are bind-mount sources, and Docker creates a missing
-   * bind-mount source as an empty directory, so each is created here rather than
-   * left to the sandbox start.
-   *
-   * @param subject - the JWT `sub` whose directories are created.
-   * @param workspaceRoot - the admitting tenant's workspace root; absent only for
-   *   {@link usersEnsure}, which prepares a subject no tenant has admitted yet and
-   *   so has no per-tenant directory to name.
-   */
-  private async bootstrapUserDirs(subject: string, workspaceRoot?: string): Promise<void> {
-    await this.mkdirAll(tenantDirectories({ workspaceRoot, usersRoot: this.usersRoot, members: [subject] }))
-  }
-
-  /**
-   * Move a removed tenant's directories under the archive root, leaving data
-   * intact. Both are moved into one timestamped slot, so a purge that archives
-   * only one of them is not a state this leaves behind.
-   */
-  private async archiveDirs(record: Tenant): Promise<void> {
-    const root = this.archiveRoot ?? join(record.dataRoot, '.archived')
-    const stamp = `${String(record.id)}-${Date.now()}`
-    await fs.mkdir(join(root, stamp), { recursive: true })
-    const sources: Array<[label: string, source: string]> = [
-      ['data', record.dataRoot],
-      ['workspace', record.workspaceRoot],
-    ]
-    for (const [label, source] of sources) {
-      await this.moveIntoArchive(source, join(root, stamp, label))
-    }
-  }
-
-  /**
-   * Move one directory into its slot under the archive root.
-   *
-   * `ENOENT` is the only code this absorbs: the slot's parent was just created,
-   * so the failure can only mean the source directory is already gone, and a
-   * purge of a tenant whose directory no longer exists still archives what does.
-   * Every other code reaches the caller — `remove` answers `{ removed: true }`
-   * only after this returns, so absorbing one would report a purge whose archive
-   * never happened.
-   *
-   * `EXDEV` is a normal outcome here, not a fault: the archive root and a
-   * tenant's roots are separate bind-mount sources of a containerized
-   * deployment, and `rename(2)` refuses to link a directory across filesystems.
-   * The move then degrades to the copy-and-delete `mv` performs on the same
-   * input. The copy preserves file modes and timestamps and keeps symlinks
-   * verbatim, so a relative link inside the tree still resolves at the archive
-   * location; the source is removed only once the copy completes, so a copy that
-   * fails partway leaves the tenant's data where it was.
-   *
-   * @param source - the tenant directory to move.
-   * @param destination - its slot under the archive root, whose parent exists.
-   */
-  private async moveIntoArchive(source: string, destination: string): Promise<void> {
-    try {
-      await fs.rename(source, destination)
-    } catch (error: unknown) {
-      const code = (error as NodeJS.ErrnoException).code
-      if (code === 'ENOENT') return
-      if (code !== 'EXDEV') throw error
-      await fs.cp(source, destination, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true })
-      await fs.rm(source, { recursive: true, force: true })
-    }
   }
 
   /** Wrap a lifecycle or persistence failure with its stage, preserving the cause. */

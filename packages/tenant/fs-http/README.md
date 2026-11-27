@@ -4,6 +4,8 @@
 
 它注入 `tenantAuth` 与 `tenants`：每个请求先认证凭据、再按成员身份解析出 (租户, 用户)，然后才解析路径。存在 `webServer` 时它注册一条 `prefix` 路由（默认 `/files`）；不存在时（headless、测试）仍然以 `fetch` 形式为进程内调用者服务。
 
+整个请求跑在 `@deepseek-ai/dsh-tenant` 的共享入口观察器（`observeFetchRequest`）里，与业务面 `/api` 同一条链路：采纳或新发 `x-request-id`、进入 id 作用域、记 `request.start` 与 `request.end` 两行访问日志（结束行带状态、耗时与 `tenant=`/`user=`），并把 id 回写在响应头上。状态决定严重级（5xx→`error`、4xx→`warn`、其余→`info`），所以一次 404 的缺文件同样留得下记录。
+
 ## 路径与作用域
 
 | 作用域 | 宿主目录 | 沙箱 | 可写 |

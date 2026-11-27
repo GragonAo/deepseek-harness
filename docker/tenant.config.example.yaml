@@ -1,4 +1,4 @@
-﻿# 租户服务（packages/tenant/tenant-app）的本地开发配置示例。
+# 租户服务（packages/tenant/tenant-app）的本地开发配置示例。
 #
 # docker/docker-compose.tenant.yml 把它挂到镜像里固定的 /etc/dsh/tenant.config.yaml，
 # 也就是镜像 CMD 的默认路径。配置里的字符串值可以被同名环境变量覆盖
@@ -47,6 +47,13 @@ surfaces:
   openapi: true
   console: false
   adminOpenapi: true
+
+log:
+  # 日志通路：`true`（默认）把日志打到标准输出，容器日志与 kubectl logs 因此看得见。
+  # 每个入口请求都留两条访问日志（request.start / request.end，带 req、surface、method、
+  # path、status、durationMs，解析出凭据的那条还有 tenant/user），下游 provider 的行由导出器
+  # 补上同一个链路身份。写成 false 之后进程照旧记录，但没有导出器——只给测试与嵌入式调用。
+  console: true
 
 sandbox:
   backend: docker

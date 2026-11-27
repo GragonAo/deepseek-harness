@@ -22,7 +22,9 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
-import { DEFAULT_TENANT_ADMIN_SCOPE, requireScope, runWithScopes, TenantError } from '@deepseek-ai/dsh-tenant'
+import {
+  DEFAULT_TENANT_ADMIN_SCOPE, observeRequest, requireScope, REQUEST_ID_HEADER, runWithScopes, TenantError,
+} from '@deepseek-ai/dsh-tenant'
 import { TenantAdminError } from '@deepseek-ai/dsh-tenant-admin'
 import { TenantAuthError } from '@deepseek-ai/dsh-tenant-auth'
 import { SkillInstallError, type SkillInstallErrorCode } from '@deepseek-ai/dsh-skill-install'
@@ -191,12 +193,42 @@ export class TenantAdminHttp extends Service {
   }
 
   /**
-   * Serve one management request: authenticate, gate on the administrative
-   * scope, validate the payload, and run the method against `ctx.tenantAdmin`.
+   * Serve one management request under the shared ingress observer: the request
+   * gets its correlation id before authentication runs, so a rejected
+   * administration attempt is logged with the same id an accepted one carries.
+   *
+   * The id is written onto the response before any `writeHead`, because every
+   * answer this surface produces — including each fail-closed rejection — goes
+   * out through the helpers that own their own headers.
    * @param req - the incoming request.
    * @param res - the response this handler owns.
    */
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    await observeRequest(
+      this.ctx.logger,
+      {
+        surface: 'admin',
+        method: req.method ?? 'POST',
+        path: new URL(req.url ?? '/', 'http://dsh.internal').pathname,
+        inboundId: req.headers[REQUEST_ID_HEADER],
+      },
+      async (trace) => {
+        res.setHeader(REQUEST_ID_HEADER, trace.id)
+        await this.answer(req, res)
+      },
+      () => res.statusCode,
+    )
+  }
+
+  /**
+   * Serve one management request: authenticate, gate on the administrative
+   * scope, validate the payload, and run the method against `ctx.tenantAdmin`.
+   * The management surface resolves no tenant, so it contributes no identity to
+   * the access log beyond the platform credential's own scopes.
+   * @param req - the incoming request.
+   * @param res - the response this handler owns.
+   */
+  private async answer(req: IncomingMessage, res: ServerResponse): Promise<void> {
     try {
       const method = methodOf(new URL(req.url ?? '/', 'http://dsh.internal').pathname)
       const operation = OPERATIONS[method]

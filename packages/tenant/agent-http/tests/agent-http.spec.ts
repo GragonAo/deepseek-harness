@@ -434,7 +434,7 @@ describe('AgentHttp', () => {
       gateway.listItems = [{ sessionId: archived }, { sessionId: live }]
       // A workspace-storage fault must not cost the tenant its session list: the
       // archive filter is decoration, so the items are served unfiltered.
-      let loaded = false
+      const loaded = false
       ctx.provide('workspaceRegistry', {
         ensureLoaded: async () => {
           throw new Error('workspace storage down')
@@ -959,6 +959,69 @@ describe('AgentHttp question channel', () => {
       await expect(h.asked).rejects.toMatchObject({ code: 'NO_PROVIDER' })
     } finally {
       await h.ctx.fiber.dispose()
+    }
+  })
+})
+
+describe('AgentHttp request trace', () => {
+  /** Capture the access lines this carrier writes, without letting them reach stdout. */
+  function trace(ctx: Context): () => string[] {
+    const lines: string[] = []
+    ctx.logger.exporter({
+      levels: { default: 3 },
+      export: (message) => { lines.push(message.args.join(' ')) },
+    })
+    return () => lines
+  }
+
+  it('回写调用方给的 x-request-id，并在两条访问日志里用同一个 id', async () => {
+    const { ctx } = await boot()
+    const lines = trace(ctx)
+    try {
+      const response = await ctx.agentHttp.fetch(sessionListRequest(await issueToken('acme'), { 'x-request-id': 'caller-1' }))
+      expect(response.status).toBe(200)
+      expect(response.headers.get('x-request-id')).toBe('caller-1')
+
+      expect(lines()).toHaveLength(2)
+      expect(lines()[0]).toContain('request.start req=caller-1 surface=api method=POST path=/api/session.list')
+      // 结束行报出凭据证明的租户与主体，以及实际状态
+      expect(lines()[1]).toContain('request.end req=caller-1 tenant=acme user=user-1 surface=api')
+      expect(lines()[1]).toContain('status=200')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('调用方没给 id 时新发一个，并盖在响应头上', async () => {
+    const { ctx } = await boot()
+    const lines = trace(ctx)
+    try {
+      const response = await ctx.agentHttp.fetch(sessionListRequest(await issueToken('acme')))
+      const stamped = response.headers.get('x-request-id')
+      expect(stamped).toMatch(/^[0-9a-f-]{36}$/u)
+      expect(lines()[0]).toContain(`req=${String(stamped)}`)
+      expect(lines()[1]).toContain(`req=${String(stamped)}`)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('鉴权失败的请求也留下同一 id 的一条 warn 记录', async () => {
+    const { ctx } = await boot()
+    const lines = trace(ctx)
+    try {
+      // 没有租户声明的平台凭据：业务面拒绝它
+      const response = await ctx.agentHttp.fetch(sessionListRequest(await issueToken(undefined), { 'x-request-id': 'denied-1' }))
+      expect(response.status).toBe(401)
+      expect(response.headers.get('x-request-id')).toBe('denied-1')
+
+      expect(lines()).toHaveLength(2)
+      // 拒绝发生在解析出身份之前，所以结束行没有 tenant/user，但仍然报得出这次请求
+      expect(lines()[1]).toContain('request.end req=denied-1 surface=api method=POST path=/api/session.list status=401')
+      expect(lines()[1]).not.toContain('tenant=')
+      expect(lines()[1]).not.toContain('user=')
+    } finally {
+      await ctx.fiber.dispose()
     }
   })
 })

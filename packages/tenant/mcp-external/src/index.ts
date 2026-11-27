@@ -58,10 +58,13 @@ import type Schema from '@deepseek-ai/schemastery'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import * as McpClient from '@deepseek-ai/dsh-mcp-client'
-import type { StreamableHttpConfig } from '@deepseek-ai/dsh-mcp-client'
 import { effectiveServers } from '@deepseek-ai/dsh-mcp-servers'
-import type { EffectiveMcpServer, McpMountReport, McpServerStore } from '@deepseek-ai/dsh-mcp-servers'
+import type { EffectiveMcpServer, McpServerStore } from '@deepseek-ai/dsh-mcp-servers'
 import { currentUser } from '@deepseek-ai/dsh-tenant'
+import { capTier, closeBook, emptyBook, enqueue, reconcileTier } from './reconcile.ts'
+export { toClientConfig } from './resolve.ts'
+import type { AgentState, ConnectServer, MountInternals, MountReporter, ResolvedConfig } from './types.ts'
+export type { AgentState, ConnectServer, MountInternals, MountBook, MountedConnection, MountReporter, ResolvedConfig } from './types.ts'
 
 /** Cordis plugin name. */
 export const name = 'mcp-external'
@@ -95,84 +98,6 @@ export const Config: Schema<Config> = z.object({
   toolCallTimeoutMs: z.natural().min(1).default(DEFAULT_TOOL_CALL_TIMEOUT_MS)
     .description('Per-tool-call timeout applied to a registry row that does not set its own.'),
 })
-
-/** Mounting configuration with defaults resolved. */
-export interface ResolvedConfig {
-  /** See {@link Config.maxServersPerAgent}. */
-  maxServersPerAgent: number
-  /** See {@link Config.toolCallTimeoutMs}. */
-  toolCallTimeoutMs: number
-}
-
-/**
- * One live mount: the plugin fiber created for a server, which can be awaited
- * (it settles once the connection is up or has failed) and disposed (which
- * unregisters that server's tools).
- */
-export type MountedConnection = PromiseLike<unknown> & {
-  /** Unregister the server's tools and close its connection. */
-  dispose(): Promise<void> | void
-  /**
-   * The mount's own context, when the connector exposes one. Subscribing to it
-   * is how this plugin hears a connection failure that activation itself does
-   * not report (`failOnStartupError` is false, so a refused endpoint still
-   * activates). Absent for a connector that publishes nothing.
-   */
-  readonly ctx?: Context
-}
-
-/**
- * How one server is connected. Production mounts the MCP client plugin into the
- * target scope; a test substitutes its own connector so it can assert which
- * servers went where without opening connections.
- */
-export type ConnectServer = (target: Context, config: StreamableHttpConfig) => MountedConnection
-
-/**
- * Where a mount outcome is published. Production writes it to the registry, so
- * the configuration surface can distinguish "connected" from "configured, but
- * the endpoint failed" instead of presenting both as mounted.
- */
-export type MountReporter = (mountName: string, report: McpMountReport | undefined) => void
-
-/** Non-serializable hooks for tests; production omits them. */
-export interface MountInternals {
-  /** Replaces the MCP client mount. */
-  connect?: ConnectServer
-}
-
-/**
- * One tier's mounts, keyed by mount name, plus the serialization that keeps two
- * reconciles of the same tier from interleaving.
- */
-export interface MountBook {
-  /** Live mounts by mount name, with the fingerprint each was created from. */
-  readonly mounted: Map<string, { fingerprint: string; connection: MountedConnection }>
-  /**
-   * Mount names this tier published an outcome for, mounted or failed. A failed
-   * row leaves no live mount, so this is what lets a later reconcile forget the
-   * name once its row goes away.
-   */
-  readonly reported: Set<string>
-  /** The outcome last published per mount name, so a connector's own report wins. */
-  readonly outcomes: Map<string, McpMountReport>
-  /** Settles when the last queued reconcile has finished. */
-  queue: Promise<void>
-}
-
-/**
- * What the plugin remembers about one live session: who it is for and which of
- * that user's own servers it has mounted.
- */
-export interface AgentState {
-  /** The session these mounts belong to. */
-  readonly agent: Agent
-  /** The session's user, captured where the ambient scope was still in reach. */
-  readonly userId: string | undefined
-  /** The mounts this session holds. */
-  readonly book: MountBook
-}
-
 /**
  * Resolve configuration defaults.
  * @param config - validated configuration, possibly partial.
@@ -185,27 +110,6 @@ export function resolveConfig(config: Config = {}): ResolvedConfig {
   }
 }
 
-/**
- * Map one registry row onto an MCP client configuration.
- *
- * `failOnStartupError` is always false: a third-party endpoint an operator or a
- * user typed must never be able to reject an agent's activation.
- * @param server - effective row, carrying the name it mounts under.
- * @param config - resolved mounting configuration.
- * @returns the client configuration for that row.
- */
-export function toClientConfig(server: EffectiveMcpServer, config: ResolvedConfig): StreamableHttpConfig {
-  const client: StreamableHttpConfig = {
-    transport: 'streamable-http',
-    serverName: server.mountName,
-    url: server.url,
-    headers: server.headers,
-    toolCallTimeoutMs: server.timeoutMs ?? config.toolCallTimeoutMs,
-    failOnStartupError: false,
-  }
-  if (server.toolConcurrency !== undefined) client.toolConcurrency = server.toolConcurrency
-  return client
-}
 
 /**
  * The deployment-wide servers, mounted once at startup and shared by every
@@ -227,179 +131,6 @@ export function systemServers(store: McpServerStore): EffectiveMcpServer[] {
 export function userServers(store: McpServerStore, userId: string | undefined): EffectiveMcpServer[] {
   if (userId === undefined) return []
   return effectiveServers([], store.user(userId), userId)
-}
-
-/**
- * What a mount was created from. Two fingerprints that match mean the live mount
- * can be kept as it is; anything else means it has to be torn down and redone —
- * the client has no in-place way to move to a different endpoint or credential.
- * @param server - effective row.
- * @param config - resolved mounting configuration.
- * @returns a stable string covering everything the mount depends on.
- */
-function fingerprintOf(server: EffectiveMcpServer, config: ResolvedConfig): string {
-  return JSON.stringify([
-    server.url,
-    Object.entries(server.headers).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
-    server.timeoutMs ?? config.toolCallTimeoutMs,
-    server.toolConcurrency ?? null,
-  ])
-}
-
-/**
- * Cap one tier and report the drop, so a full tool list never silently looks
- * complete.
- * @param ctx - the plugin context, used for logging.
- * @param available - everything the tier resolved.
- * @param config - resolved mounting configuration.
- * @returns the rows this tier contributes.
- */
-function capTier(ctx: Context, available: EffectiveMcpServer[], config: ResolvedConfig): EffectiveMcpServer[] {
-  if (available.length <= config.maxServersPerAgent) return available
-  ctx.logger.warn(
-    `mcp-external: ${String(available.length)} servers are in effect but only ${String(config.maxServersPerAgent)} are mounted `
-    + '(maxServersPerAgent); raise the limit or register fewer servers',
-  )
-  return available.slice(0, config.maxServersPerAgent)
-}
-
-/**
- * Tear one mount down, reporting rather than propagating a failed unmount: a
- * server that refuses to close must not stop the others from being reconciled.
- * @param ctx - the plugin context, used for logging.
- * @param name - mount name being closed.
- * @param connection - the live mount.
- */
-async function closeMount(ctx: Context, name: string, connection: MountedConnection): Promise<void> {
-  try {
-    await connection.dispose()
-  } catch (error) {
-    ctx.logger.warn(
-      `mcp-external: server "${name}" did not unmount cleanly: ${error instanceof Error ? error.message : String(error)}`,
-    )
-  }
-}
-
-/**
- * Tear a whole tier down. Used at disposal, where every mount goes at once.
- * @param ctx - the plugin context, used for logging.
- * @param book - the tier to empty.
- * @param report - where each cleared outcome is published.
- */
-async function closeBook(ctx: Context, book: MountBook, report: MountReporter): Promise<void> {
-  for (const [name, { connection }] of [...book.mounted]) {
-    book.mounted.delete(name)
-    await closeMount(ctx, name, connection)
-  }
-  for (const name of [...book.reported]) {
-    book.reported.delete(name)
-    report(name, undefined)
-  }
-}
-
-/**
- * Bring one tier in line with a server list: connect what is new, reconnect what
- * changed, disconnect what is gone, and leave untouched what is still exactly
- * what it was.
- *
- * Callers do not await the connections — the returned promise settles when the
- * tier has finished reconciling, which is a background concern, not a request's.
- * @param ctx - the plugin context, used for logging.
- * @param target - the scope the mounts register into.
- * @param servers - the rows this tier should hold.
- * @param book - the tier's current mounts; updated in place.
- * @param config - resolved mounting configuration.
- * @param connect - how one server is connected.
- * @param report - where each attempt's outcome is published.
- */
-async function reconcileTier(
-  ctx: Context,
-  target: Context,
-  servers: EffectiveMcpServer[],
-  book: MountBook,
-  config: ResolvedConfig,
-  connect: ConnectServer,
-  report: MountReporter,
-): Promise<void> {
-  const wanted = new Map(servers.map(server => [server.mountName, server]))
-
-  for (const [name, { connection }] of [...book.mounted]) {
-    if (wanted.has(name)) continue
-    book.mounted.delete(name)
-    await closeMount(ctx, name, connection)
-  }
-  // A row that failed left no mount behind, so forgetting its outcome cannot ride
-  // on the mount teardown above.
-  for (const name of [...book.reported]) {
-    if (wanted.has(name)) continue
-    book.reported.delete(name)
-    book.outcomes.delete(name)
-    report(name, undefined)
-  }
-
-  await Promise.all([...wanted].map(async ([name, server]) => {
-    const fingerprint = fingerprintOf(server, config)
-    const current = book.mounted.get(name)
-    if (current !== undefined) {
-      if (current.fingerprint === fingerprint) return
-      book.mounted.delete(name)
-      await closeMount(ctx, name, current.connection)
-    }
-    /** Record one outcome here and in the registry, so the two never disagree. */
-    const publish = (outcome: McpMountReport): void => {
-      book.outcomes.set(name, outcome)
-      book.reported.add(name)
-      report(name, outcome)
-    }
-    book.outcomes.delete(name)
-    const connection = connect(target, toClientConfig(server, config))
-    book.mounted.set(name, { fingerprint, connection })
-    // The connector publishes its own connection state, and it arrives during
-    // activation: subscribing before the mount settles is what keeps a refused
-    // endpoint from being reported as mounted once activation succeeds anyway.
-    connection.ctx?.on('mcp/client-state', (event) => {
-      if (event.serverName !== name) return
-      publish(event.state === 'up'
-        ? { state: 'mounted', at: new Date().toISOString() }
-        : { state: 'failed', error: event.error ?? 'connection down', at: new Date().toISOString() })
-    })
-    try {
-      await connection
-      // Activation is the connector's word only when it published nothing.
-      if (!book.outcomes.has(name)) publish({ state: 'mounted', at: new Date().toISOString() })
-    } catch (error) {
-      // A mount that never came up is not "mounted": leaving it recorded would
-      // make every later reconcile consider it done and never retry.
-      book.mounted.delete(name)
-      const reason = error instanceof Error ? error.message : String(error)
-      publish({ state: 'failed', error: reason, at: new Date().toISOString() })
-      ctx.logger.warn(
-        `mcp-external: ${server.origin} server "${server.serverName}" (${server.mountName}) could not be mounted: ` + String(error),
-      )
-    }
-  }))
-}
-
-/**
- * A tier with nothing mounted yet.
- * @returns the empty book.
- */
-function emptyBook(): MountBook {
-  return { mounted: new Map(), reported: new Set(), outcomes: new Map(), queue: Promise.resolve() }
-}
-
-/**
- * Run `work` after whatever this tier is already doing, so two reconciles of the
- * same tier never interleave. The returned promise reports `work`'s own failure;
- * the queued tail swallows it so one bad reconcile cannot poison the next.
- * @param book - the tier to serialize on.
- * @param work - the reconcile to run.
- * @returns `work`'s result.
- */
-function enqueue(book: MountBook, work: () => Promise<void>): Promise<void> {
-  const next = book.queue.then(work, work)
-  book.queue = next.catch(() => {})
-  return next
 }
 
 /**

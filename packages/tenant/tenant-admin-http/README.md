@@ -10,6 +10,10 @@
 
 `/admin` 是固定前缀而非配置项：线协议参考、`/console` 的租户页与本文件指向同一个字面量。
 
+## 日志与链路
+
+每个管理请求都跑在 `@deepseek-ai/dsh-tenant` 的共享入口观察器（`observeRequest`）里：采纳调用方给的 `x-request-id` 或新发一个，把它放进请求作用域，记 `request.start` 与 `request.end` 两行，状态决定严重级（5xx→`error`、4xx→`warn`、其余→`info`）。id 在任何 `writeHead` 之前写进响应头，所以每条拒绝（401 缺凭据、403 缺作用域、405、413、500）都带着它。管理面不解析租户，因此结束行没有 `tenant=`/`user=`——平台凭据证明的是作用域，不是某个租户里的某个主体。`statusOf` 读的是 `res.statusCode`，也就是这个面实际写出的状态。
+
 ## 方法
 
 | 方法 | 载荷 | 返回值 | 作用 |

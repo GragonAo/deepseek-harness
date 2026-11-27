@@ -1,54 +1,54 @@
 /**
- * Multi-tenant file surface (`ctx.tenantFsHttp`): one byte channel over the five
- * host directories a subject's work lives in, so a business client edits real
- * server-side files instead of the harness growing one API method per business
- * module — and without knowing where the harness keeps them.
+ * 多租户文件面（`ctx.tenantFsHttp`）：把当前 (租户, 用户) 的五个宿主目录合成一个字节通道。
  *
- * Every request authenticates through `ctx.tenantAuth`, resolves a member through
- * `ctx.tenants.resolveMember`, and then names a file as `/{prefix}/{scope}/{path}`:
+ * 上层业务按「作用域 + 路径」读写服务器上的真实文件，不必知道 DSH 把它们放在哪个目录、更不必变成
+ * 沙箱里的进程；模型下一轮读同一个路径时看到的正是业务侧刚写进去的那份字节。
  *
- * - `session/<sessionId>/<path>` — that session's working directory (writable)
- * - `user/<path>` — the subject's work directory in this case (writable)
- * - `case/<path>` — the case's work directory (read-only by default)
- * - `global/<path>` — the subject's cross-case work directory (read-only by default)
- * - `system/<path>` — the deployment's system tree (read-only by default)
+ * 它注入 `tenantAuth` 与 `tenants`：每个请求先认证凭据、再按成员身份解析出 (租户, 用户)，然后才解析
+ * 路径。存在 `webServer` 时它注册一条 `prefix` 路由（默认 `/files`）；不存在时（headless、测试）
+ * 仍然以 `fetch` 形式为进程内调用者服务。整个请求跑在 `@deepseek-ai/dsh-tenant` 的共享入口观察器里，
+ * 与业务面 `/api` 同一条日志链路。
  *
- * A scope outside the two defaults accepts a write only when the deployment names
- * it in `writableScopes`: an asset the subject maintains across cases (report
- * templates) lives in `global`, and the business side is the only writer that
- * exists for it — the sandbox mount stays read-only regardless of this setting.
+ * 方法：`GET` 读字节，`HEAD` 只读头部（里面有 ETag），`PUT` 写字节，`DELETE` 删一个文件，
+ * `GET /{prefix}/{scope}?path=<dir>` 列目录。ETag 由文件的大小与修改时间推出，任何写入都会改变它：
+ * 客户端读出、编辑、带 `If-Match` 写回，并发的写入方会让那次写答 `412` 而不是悄悄赢。本面不存状态，
+ * 文件系统就是唯一的记录。
  *
- * `GET` reads bytes, `HEAD` reads the headers (which carry the ETag), `PUT`
- * writes bytes, `DELETE` removes one file, and
- * `GET /{prefix}/{scope}?path=<dir>` lists a directory. The
- * ETag is derived from the file's size and modification time, so it changes on
- * any write: a client reads, edits, and writes back with `If-Match`, and a
- * concurrent writer makes that write answer `412` instead of silently winning.
- * The surface stores no state — the filesystem is the only record, which is what
- * makes the model's next read of the same path see the client's edit.
- *
- * Reads and writes are confined to the request's own scope root on the host: the
- * surface resolves `realpath` for the root and for the nearest existing ancestor
- * of the target, so neither `..` nor a symlink inside a writable directory can
- * reach outside it.
+ * 按模块分工：`config` 是配置默认值与可写作用域校验，`roots` 是作用域根与路径解析，`representation`
+ * 是 HTTP 表示层。服务类声明在本文件：仓库的配置目录生成器只从包的入口文件里认插件类与它的
+ * `static Config`。读写被限制在请求自己的作用域根内：根与目标最近的已存在祖先都取 `realpath`，
+ * 所以 `..` 与可写目录里的符号链接都到不了根外。
  *
  * @module @deepseek-ai/dsh-tenant-fs-http
  */
 
 import { randomBytes } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import type { BigIntStats } from 'node:fs'
 import { mkdir, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises'
-import { basename, dirname, extname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { bridgeFetchRequest } from '@deepseek-ai/dsh-host-webserver'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
-import { TenantError, UserId, sandboxSessionDirOf } from '@deepseek-ai/dsh-tenant'
+import { enterTenantCaller, observeFetchRequest, TenantError, sandboxSessionDirOf } from '@deepseek-ai/dsh-tenant'
+import type { RequestTrace } from '@deepseek-ai/dsh-tenant'
 import { TenantAuthError } from '@deepseek-ai/dsh-tenant-auth'
 import z from '@deepseek-ai/schemastery'
-import { DEFAULT_WRITABLE_SCOPES, FILE_SCOPES, decodeSegments, plainSegments, resolveTarget, scopeRoots } from './roots.ts'
-import type { FileScope, ScopeRoot, Target } from './roots.ts'
+import { DEFAULT_PATH, DEFAULT_MAX_BYTES, resolveWritableScopes } from './config.ts'
+import {
+  contentTypeOf,
+  describe,
+  etagOf,
+  failureResponse,
+  json,
+  jsonError,
+  matches,
+  precondition,
+  statOrUndefined,
+} from './representation.ts'
+import type { DirectoryEntry } from './representation.ts'
+import { DEFAULT_WRITABLE_SCOPES, decodeSegments, plainSegments, resolveTarget, scopeRoots } from './roots.ts'
+import type { FileScope, ScopeRoot } from './roots.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -56,87 +56,48 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
-/** Prefix the surface answers on by default. */
-const DEFAULT_PATH = '/files'
-
-/** Default cap for one `PUT` body: a report or a document, not a disk image. */
-const DEFAULT_MAX_BYTES = 64 * 1024 * 1024
-
-/** Name suffix the surface writes through before renaming into place. */
-const TEMP_SUFFIX = '.dsh-tmp.'
-
-/** Content types the surface names; anything else is served as bytes. */
-const CONTENT_TYPES: ReadonlyMap<string, string> = new Map([
-  ['.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
-  ['.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
-  ['.pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'],
-  ['.pdf', 'application/pdf'],
-  ['.zip', 'application/zip'],
-  ['.png', 'image/png'],
-  ['.jpg', 'image/jpeg'],
-  ['.jpeg', 'image/jpeg'],
-  ['.gif', 'image/gif'],
-  ['.svg', 'image/svg+xml'],
-  ['.webp', 'image/webp'],
-  ['.md', 'text/markdown; charset=utf-8'],
-  ['.html', 'text/html; charset=utf-8'],
-  ['.htm', 'text/html; charset=utf-8'],
-  ['.txt', 'text/plain; charset=utf-8'],
-  ['.csv', 'text/csv; charset=utf-8'],
-  ['.json', 'application/json; charset=utf-8'],
-  ['.yaml', 'application/yaml; charset=utf-8'],
-  ['.yml', 'application/yaml; charset=utf-8'],
-])
-
-/** Surface configuration. */
+/** 文件面配置。 */
 export interface Config {
-  /** Prefix the surface answers on. */
+  /** 应答前缀。 */
   path?: string
-  /** Deployment root of the cross-case work directories; without it the `global` scope is unavailable. */
+  /** 跨案件工作目录的部署根；缺省时 `global` 作用域不可用。 */
   usersRoot?: string
-  /** Deployment root of the system tree; without it the `system` scope is unavailable. */
+  /** 系统树的部署根；缺省时 `system` 作用域不可用。 */
   systemRoot?: string
-  /** Largest accepted `PUT` body in bytes. */
+  /** 接受的 `PUT` 请求体上限（字节）。 */
   maxBytes?: number
   /**
-   * Scopes this deployment accepts a write or a delete into, as scope names.
-   * Defaults to `session` and `user`; naming another one (typically `global`,
-   * whose directories hold cross-case assets a subject maintains) is the only way
-   * to let the business side write it. An unknown name refuses to load.
+   * 本部署接受写入与删除的作用域名，默认 `session` 与 `user`。
+   *
+   * 点名别的作用域（通常是 `global`，其目录存放主体维护的跨案件资产）是让它可写的唯一方式；
+   * 写了不认识的域名则拒绝加载。
    */
   writableScopes?: string[]
   /**
-   * Whether a `PUT` into the `session` scope may create the session directory it
-   * names. Defaults to `false`: the session's own first command creates that
-   * directory, so a write to a session that never ran answers
-   * `404 file-session-unknown`.
+   * `session` 作用域的 `PUT` 是否可以创建它点名的会话目录，默认 `false`。
    *
-   * A deployment whose business side uploads into a session before the model runs
-   * its first command (a user attaching a document to their opening message) sets
-   * this to `true`. The directory is then created on the host, and the sandbox's
-   * own `mkdir -p` for the same path stays idempotent, so both writers agree on
-   * one directory. The session id must be shaped like a session directory name
-   * (`/sessions/<id>` is what the sandbox would mount), and the target still
-   * resolves inside the scope root exactly as any other write does.
+   * 默认由会话自己的第一条命令创建那个目录，所以写一个从未运行过的会话会答
+   * `404 file-session-unknown`。业务侧在模型跑第一条命令之前就往会话里传文件的部署（用户把文档
+   * 附在开场消息上）把它设为 `true`：目录改由宿主建出来，沙箱随后对同一路径的 `mkdir -p` 仍然
+   * 幂等，两个写入方因此认同一个目录。会话 id 必须是会话目录名的形状
+   * （`/sessions/<id>` 正是沙箱会挂载的那一层），目标路径仍然照常解析在该作用域根之内。
    */
   createSessionDirs?: boolean
 }
 
-/** One entry of a directory listing. */
-export interface DirectoryEntry {
-  /** Entry name inside the listed directory. */
-  name: string
-  /** What the entry is. */
-  type: 'file' | 'dir' | 'other'
-  /** Byte size, for a file. */
-  size?: number
-  /** Modification time in epoch milliseconds. */
-  modifiedAt?: number
-  /** Current ETag, for a file: the value a `PUT` returns for `If-Match`. */
-  etag?: string
+/** 写入时先落到的临时文件名后缀；列表会跳过带它的条目。 */
+const TEMP_SUFFIX = '.dsh-tmp.'
+
+/**
+ * 把一条已由 `resolveTarget` 校验过的相对路径切成段。
+ * @param relative - `/` 连接的相对路径。
+ * @returns 各段。
+ */
+function splitRelative(relative: string): string[] {
+  return relative.length === 0 ? [] : relative.split('/')
 }
 
-/** Multi-tenant file surface registered as `ctx.tenantFsHttp`. */
+/** 多租户文件面，注册为 `ctx.tenantFsHttp`。 */
 export class TenantFsHttp extends Service {
   static inject = ['tenantAuth', 'tenants']
   static Config: z<Config> = z.object({
@@ -148,15 +109,14 @@ export class TenantFsHttp extends Service {
     createSessionDirs: z.boolean().default(false),
   })
 
-  /** Scopes this deployment accepts a write or a delete into. */
+  /** 本部署接受写入与删除的作用域。 */
   private readonly writableScopes: ReadonlySet<FileScope>
 
   constructor(ctx: Context, readonly config: Config) {
     super(ctx, 'tenantFsHttp')
     this.writableScopes = resolveWritableScopes(config.writableScopes ?? [...DEFAULT_WRITABLE_SCOPES])
-    // The route is an optional-server contribution: a headless context still
-    // serves `fetch` for in-process callers, and a context with a `webServer`
-    // also answers HTTP on the same prefix.
+    // 路由是一项可选服务端贡献：headless 上下文仍然为进程内调用者提供 `fetch`，
+    // 而带 `webServer` 的上下文在同一前缀上一并应答 HTTP。
     ctx.inject(['webServer'], (webCtx) => {
       const route: WebRoute = {
         kind: 'prefix',
@@ -167,35 +127,48 @@ export class TenantFsHttp extends Service {
     })
   }
 
-  /** The prefix this surface answers on, without a trailing slash. */
+  /** 本面应答的前缀，不带尾斜杠。 */
   get prefix(): string {
     const configured = (this.config.path ?? DEFAULT_PATH).trim()
     const trimmed = configured.endsWith('/') ? configured.slice(0, -1) : configured
     return trimmed.startsWith('/') ? trimmed : `/${trimmed}`
   }
 
-  /** The largest accepted body. */
+  /** 接受的请求体上限。 */
   private get limit(): number {
     return this.config.maxBytes ?? DEFAULT_MAX_BYTES
   }
 
   /**
-   * Authenticate one request, resolve the tenant and subject it acts for, and
-   * answer it from that subject's own scope roots.
-   * @param request - the incoming request; its `authorization` header carries the bearer token.
-   * @returns the file response, or a fail-closed 401/403/500.
+   * 认证一次请求、解析出它充当的租户与主体，再从该主体自己的作用域根应答。
+   *
+   * 整个交换跑在共享入口观察器里，所以一次文件请求与它的 `/api` 同级请求用同一个相关性 id 记日志，
+   * 并且 id 会回写在响应的 `x-request-id` 头上。
+   * @param request - 入站请求；`authorization` 头携带 bearer 令牌。
+   * @returns 文件应答，或失败关闭的 401/403/500。
    */
   async fetch(request: Request): Promise<Response> {
+    return await observeFetchRequest(this.ctx.logger, 'files', request, trace => this.answer(request, trace))
+  }
+
+  /**
+   * 应答一次已被观察的请求，把凭据证明的身份记到 trace 上，让访问日志报得出这次请求属于谁。
+   * @param request - 入站请求。
+   * @param trace - 这次请求的相关性 id 与身份。
+   * @returns 本面拥有的响应。
+   */
+  private async answer(request: Request, trace: RequestTrace): Promise<Response> {
     try {
-      const principal = await this.ctx.tenantAuth.authenticate(request.headers.get('authorization') ?? '')
-      const tenantId = principal.tenantId
-      // A platform credential proves no tenant, so it addresses no file: every
-      // scope hangs off a tenant record and a subject.
-      if (tenantId === undefined) {
+      const caller = await enterTenantCaller(
+        { authenticate: authorization => this.ctx.tenantAuth.authenticate(authorization), tenants: this.ctx.tenants },
+        request,
+        trace,
+      )
+      // 平台凭据证明不了任何租户，因此也寻址不到任何文件：每个作用域都挂在租户记录与主体上。
+      if (caller === undefined) {
         throw new TenantAuthError('INVALID_TOKEN', '文件面需要租户作用域的凭据')
       }
-      const subject = UserId(principal.subject)
-      const tenant = this.ctx.tenants.resolveMember(tenantId, subject)
+      const { tenant, subject } = caller
       const roots = scopeRoots({
         tenant,
         subject,
@@ -215,10 +188,10 @@ export class TenantFsHttp extends Service {
   }
 
   /**
-   * Dispatch one authenticated request to a read, a write, or a listing.
-   * @param request - the authenticated request.
-   * @param roots - the scope table for the request's (tenant, subject).
-   * @returns the response for that operation.
+   * 把一次已认证请求分派到读取、写入或列目录。
+   * @param request - 已认证的请求。
+   * @param roots - 这次请求的 (租户, 主体) 的作用域表。
+   * @returns 该操作的响应。
    */
   private async serve(request: Request, roots: ReadonlyMap<FileScope, ScopeRoot>): Promise<Response> {
     const url = new URL(request.url)
@@ -235,11 +208,9 @@ export class TenantFsHttp extends Service {
     if (scope === undefined) {
       return jsonError(400, 'file-path-invalid', `缺少作用域段：应形如 ${prefix}/<session|user|case|global|system>/<path>`)
     }
-    // A bare scope path lists a directory; any deeper path names an entry. The
-    // listing carries its directory in `?path=`, which arrives already decoded.
+    // 只有一个作用域段就是列目录，再深就是点名一个条目。列目录的目录由 `?path=` 给出，到达时已解码。
     if (raw.length === 1) {
-      // A whole scope is never the unit of a write or a delete: the caller names
-      // the one file it changes, and nothing else follows from it.
+      // 整个作用域永远不是一次写入或删除的单位：调用方点名它要改的那一个文件，其余都不随之发生。
       if (method === 'PUT' || method === 'DELETE') {
         return jsonError(400, 'file-path-invalid', `要${method === 'PUT' ? '写' : '删'}的文件需要一个名字，不能整个作用域一起${method === 'PUT' ? '写' : '删'}`)
       }
@@ -253,11 +224,11 @@ export class TenantFsHttp extends Service {
   }
 
   /**
-   * List one directory inside a scope.
-   * @param roots - the scope table for the request.
-   * @param scope - the scope name from the URL.
-   * @param requested - the directory's segments, or `undefined` when one is unsafe.
-   * @returns a JSON listing, or the failure for that path.
+   * 列一个作用域里的某个目录。
+   * @param roots - 这次请求的作用域表。
+   * @param scope - URL 里的作用域名。
+   * @param requested - 目录的各段；有一段不安全时为 `undefined`。
+   * @returns JSON 列表，或该路径对应的失败。
    */
   private async list(
     roots: ReadonlyMap<FileScope, ScopeRoot>,
@@ -273,7 +244,7 @@ export class TenantFsHttp extends Service {
     }
     const entries: DirectoryEntry[] = []
     for (const dirent of await readdir(target.hostPath, { withFileTypes: true })) {
-      // A write in flight is not an entry the client should see or address.
+      // 正在写入的临时文件不是客户端该看到、也不该寻址的条目。
       if (dirent.name.includes(TEMP_SUFFIX)) continue
       const entryPath = join(target.hostPath, dirent.name)
       const entryStat = await statOrUndefined(entryPath)
@@ -290,13 +261,13 @@ export class TenantFsHttp extends Service {
   }
 
   /**
-   * Read one file, or answer `304` when the client already has this version.
-   * @param request - the request, whose `if-none-match` may name its cached version.
-   * @param roots - the scope table for the request.
-   * @param scope - the scope name from the URL.
-   * @param segments - the file's segments, or `undefined` when one is unsafe.
-   * @param headOnly - answer the headers without the body.
-   * @returns the file bytes, or the failure for that path.
+   * 读一个文件；客户端已经有这一版时答 `304`。
+   * @param request - 请求，它的 `if-none-match` 可能点名了缓存的那一版。
+   * @param roots - 这次请求的作用域表。
+   * @param scope - URL 里的作用域名。
+   * @param segments - 文件的各段；有一段不安全时为 `undefined`。
+   * @param headOnly - 只答头部，不带正文。
+   * @returns 文件字节，或该路径对应的失败。
    */
   private async read(
     request: Request,
@@ -332,12 +303,12 @@ export class TenantFsHttp extends Service {
   }
 
   /**
-   * Write one file under an `If-Match` precondition.
-   * @param request - the request whose body is the new content.
-   * @param roots - the scope table for the request.
-   * @param scope - the scope name from the URL.
-   * @param segments - the file's segments, or `undefined` when one is unsafe.
-   * @returns the new version's size and ETag, or the failure for that path.
+   * 在一个 `If-Match` 条件下写一个文件。
+   * @param request - 正文即新内容的请求。
+   * @param roots - 这次请求的作用域表。
+   * @param scope - URL 里的作用域名。
+   * @param segments - 文件的各段；有一段不安全时为 `undefined`。
+   * @returns 新版本的大小与 ETag，或该路径对应的失败。
    */
   private async put(
     request: Request,
@@ -355,12 +326,9 @@ export class TenantFsHttp extends Service {
     if (relative.length === 0) {
       return jsonError(400, 'file-path-invalid', `要写的文件需要一个名字；不能写整个 ${root.scope} 作用域`)
     }
-    // A session writes inside a session that exists. The platform creates those
-    // directories — the session's first command runs `mkdir -p /sessions/<id>` on
-    // the same mount — unless this deployment lets the business side upload into a
-    // session before that command ever ran (`createSessionDirs`); then the write
-    // creates the directory itself, and the sandbox's own `mkdir -p` later finds
-    // it already there.
+    // 会话作用域只往已存在的会话里写。那些目录由平台建——会话第一条命令在同一个挂载上跑
+    // `mkdir -p /sessions/<id>`——除非本部署允许业务侧在那条命令跑之前就传文件
+    // （`createSessionDirs`）；那时写入自己把目录建出来，沙箱随后的 `mkdir -p` 看到的还是它。
     if (root.scope === 'session') {
       const [sessionId, ...rest] = relative
       if (sessionId === undefined || rest.length === 0) {
@@ -369,9 +337,8 @@ export class TenantFsHttp extends Service {
       const sessionDir = join(root.dir, sessionId)
       const existing = await statOrUndefined(sessionDir)
       if (existing === undefined && this.config.createSessionDirs === true) {
-        // A name that could never be a session directory (`sandboxSessionDirOf`
-        // answers undefined) would mint a directory no session can ever write to,
-        // so it stays an unknown session instead of becoming a new one.
+        // 一个永远当不成会话目录的名字（`sandboxSessionDirOf` 会答 undefined）会造出一个任何会话都
+        // 写不进去的目录，所以它仍算未知会话，而不是变成一个新建的会话。
         if (sandboxSessionDirOf(sessionId) === undefined) {
           return jsonError(400, 'file-path-invalid', `不是合法的会话 id：${sessionId}（会话 id 直接成为它自己的目录名）`)
         }
@@ -388,9 +355,8 @@ export class TenantFsHttp extends Service {
     if (conflict !== undefined) return conflict
     const bounded = await this.body(request)
     if (bounded instanceof Response) return bounded
-    // Write beside the target and rename into place: a reader either sees the old
-    // file or the new one, never a half-written one, and an interrupted write
-    // leaves nothing behind that a listing would surface.
+    // 写到目标旁边再改名到位：读者看到的要么是旧文件、要么是新文件，不会是写了一半的；
+    // 一次中断的写入也不留下任何会被列表暴露的残骸。
     await mkdir(dirname(target.hostPath), { recursive: true })
     const temp = join(dirname(target.hostPath), `.${basename(target.hostPath)}${TEMP_SUFFIX}${randomBytes(6).toString('hex')}`)
     try {
@@ -398,7 +364,7 @@ export class TenantFsHttp extends Service {
       await rename(temp, target.hostPath)
     } catch (error: unknown) {
       await unlink(temp).catch(() => {
-        // The temp file is already gone when the write itself failed; nothing else can be left to clean.
+        // 写入本身失败时临时文件已经不在了，没有别的东西要清理。
       })
       throw error
     }
@@ -408,17 +374,15 @@ export class TenantFsHttp extends Service {
   }
 
   /**
-   * Remove one file inside a writable scope.
+   * 在一个可写作用域里删除一个文件。
    *
-   * A scope the deployment did not name in `writableScopes` answers `403`: the
-   * authority to write a directory is the authority to remove from it, and
-   * splitting the two would let a caller destroy what it may not replace.
-   * Directories are refused: whether a directory's contents go with it is a
-   * business decision this byte channel cannot make for itself.
-   * @param roots - the scope table for the request.
-   * @param scope - the scope name from the URL.
-   * @param segments - the file's segments, or `undefined` when one is unsafe.
-   * @returns the removal acknowledgement, or the failure for that path.
+   * 部署没在 `writableScopes` 里点名的作用域答 `403`：写一个目录的权限就是从中删除的权限，
+   * 把它们分开就等于允许调用方摧毁它无权替换的东西。目录一律拒绝：目录的内容是否随之而去是业务
+   * 判断，这条字节通道替它做不了。
+   * @param roots - 这次请求的作用域表。
+   * @param scope - URL 里的作用域名。
+   * @param segments - 文件的各段；有一段不安全时为 `undefined`。
+   * @returns 删除确认，或该路径对应的失败。
    */
   private async remove(
     roots: ReadonlyMap<FileScope, ScopeRoot>,
@@ -443,9 +407,9 @@ export class TenantFsHttp extends Service {
   }
 
   /**
-   * Read the request body under the byte cap.
-   * @param request - the request to read.
-   * @returns the body, or the `413` response to answer instead.
+   * 在字节上限之内读取请求体。
+   * @param request - 要读的请求。
+   * @returns 请求体，或改答的 `413` 响应。
    */
   private async body(request: Request): Promise<Buffer | Response> {
     const declared = request.headers.get('content-length')
@@ -460,161 +424,5 @@ export class TenantFsHttp extends Service {
   }
 }
 
-/**
- * Resolve the writable-scope configuration, refusing a name no scope answers.
- *
- * A misspelled scope would otherwise read as "this deployment keeps that scope
- * read-only" — a write silently refused for a reason nobody typed.
- * @param configured - scope names from the deployment's configuration.
- * @returns those names as a set the scope table can ask.
- */
-function resolveWritableScopes(configured: readonly string[]): ReadonlySet<FileScope> {
-  const unknown = configured.filter(name => !(FILE_SCOPES as readonly string[]).includes(name))
-  if (unknown.length > 0) {
-    throw new Error(`writableScopes 里有不认识的作用域：${unknown.join('、')}；可用的是 ${FILE_SCOPES.join('、')}`)
-  }
-  return new Set(configured as FileScope[])
-}
-
-/**
- * Split one relative path into its segments, as already validated by `resolveTarget`.
- * @param relative - the `/`-joined relative path.
- * @returns its segments.
- */
-function splitRelative(relative: string): string[] {
-  return relative.length === 0 ? [] : relative.split('/')
-}
-
-/**
- * Evaluate one `If-Match` precondition against the current file.
- * @param header - the `If-Match` header, or null when the client sent none.
- * @param current - the file as it is now, or undefined when it does not exist.
- * @returns the `412` response to answer, or undefined to proceed.
- */
-function precondition(header: string | null, current: BigIntStats | undefined): Response | undefined {
-  if (header === null) return undefined
-  if (header.trim() === '*') {
-    if (current === undefined) return jsonError(412, 'file-conflict', 'If-Match: * 要求这个文件已经存在')
-    return undefined
-  }
-  const wanted = header.trim().replace(/^W\//, '')
-  const actual = current === undefined ? undefined : etagOf(current)
-  if (actual === wanted) return undefined
-  return jsonError(412, 'file-conflict', `文件已被改动：If-Match 是 ${wanted}，当前是 ${actual ?? '（不存在）'}；重新读取后再写`)
-}
-
-/**
- * Whether one `If-None-Match` header names the current version.
- * @param header - the header value, or null when absent.
- * @param etag - the current ETag.
- * @returns whether the client's copy is current.
- */
-function matches(header: string | null, etag: string): boolean {
-  if (header === null) return false
-  return header.split(',').some((candidate) => {
-    const value = candidate.trim()
-    return value === '*' || value.replace(/^W\//, '') === etag
-  })
-}
-
-/**
- * Derive the ETag of one file version from its size and modification time.
- *
- * Both change on every write, and a rename into place changes the modification
- * time, so the value a client read back is the value its next `If-Match` must
- * repeat. A content digest would answer the same question; it would also make
- * every `GET` read the file twice.
- * @param info - the file's stat.
- * @returns the quoted ETag.
- */
-function etagOf(info: BigIntStats): string {
-  return `"${info.size.toString(16)}-${info.mtimeNs.toString(16)}"`
-}
-
-/**
- * Describe one directory entry for a listing.
- * @param name - the entry name.
- * @param info - its stat.
- * @param isDir - whether it is a directory.
- * @returns the entry.
- */
-function describe(name: string, info: BigIntStats, isDir: boolean): DirectoryEntry {
-  if (isDir) return { name, type: 'dir' }
-  if (!info.isFile()) return { name, type: 'other' }
-  return { name, type: 'file', size: Number(info.size), modifiedAt: Number(info.mtimeMs), etag: etagOf(info) }
-}
-
-/**
- * Name the content type of a path by its extension.
- * @param relative - the file's relative path.
- * @returns the content type, or `application/octet-stream`.
- */
-function contentTypeOf(relative: string): string {
-  return CONTENT_TYPES.get(extname(relative).toLowerCase()) ?? 'application/octet-stream'
-}
-
-/**
- * Stat one path, treating a missing path as absent rather than as an error.
- * @param path - the path to stat.
- * @returns its stat, or undefined when nothing is there.
- */
-async function statOrUndefined(path: string): Promise<BigIntStats | undefined> {
-  try {
-    return await stat(path, { bigint: true })
-  } catch (error: unknown) {
-    // Only "nothing is here" is an ordinary answer. A permission or I/O error is
-    // the operation's own failure and must not be reported as a missing file.
-    const code = (error as NodeJS.ErrnoException).code
-    if (code === 'ENOENT' || code === 'ENOTDIR') return undefined
-    throw error
-  }
-}
-
-/**
- * Map one path-resolution failure onto its response.
- * @param target - the failed target.
- * @returns the response to answer.
- */
-function failureResponse(target: Extract<Target, { ok: false }>): Response {
-  switch (target.code) {
-    case 'file-path-invalid':
-      return jsonError(400, target.code, target.message)
-    case 'file-scope-unknown':
-      return jsonError(404, target.code, target.message)
-    case 'file-scope-unavailable':
-    case 'file-root-missing':
-      // A configured root that is not on disk is a deployment error: answering
-      // 404 would report an empty scope the deployment never created.
-      return jsonError(503, target.code, target.message)
-    default:
-      return jsonError(500, 'internal', '未知的路径解析结果')
-  }
-}
-
-/**
- * Build one JSON response.
- * @param status - the HTTP status.
- * @param body - the JSON body.
- * @param headers - extra headers.
- * @returns the response.
- */
-function json(status: number, body: unknown, headers: Record<string, string> = {}): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'content-type': 'application/json; charset=utf-8', ...headers },
-  })
-}
-
-/**
- * Build one error response.
- * @param status - the HTTP status.
- * @param code - the stable machine-readable code.
- * @param message - the human-readable explanation.
- * @param headers - extra headers.
- * @returns the response.
- */
-function jsonError(status: number, code: string, message: string, headers: Record<string, string> = {}): Response {
-  return json(status, { error: { code, message } }, headers)
-}
-
 export default TenantFsHttp
+export type { DirectoryEntry } from './representation.ts'

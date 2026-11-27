@@ -17,122 +17,24 @@
 import { randomUUID } from 'node:crypto'
 import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import { z as zod } from 'zod'
-import type { Branded } from '@deepseek-ai/dsh-brand'
-import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
+import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { currentTenant, currentUser, requireTenant, requireUser } from '@deepseek-ai/dsh-tenant'
-import type { TenantId, UserId } from '@deepseek-ai/dsh-tenant'
-import { UserQuestionError } from '@deepseek-ai/dsh-user-questions'
 import type {
-  AskUserQuestionAnswer, AskUserQuestionItem, AskUserQuestionRequest, UserQuestionProvider,
+  AskUserQuestionAnswer, AskUserQuestionRequest, UserQuestionProvider,
 } from '@deepseek-ai/dsh-user-questions'
+import { UserQuestionError } from '@deepseek-ai/dsh-user-questions'
+import type { Config } from './config.ts'
+import { DEFAULT_ANSWER_TIMEOUT_MS } from './config.ts'
+import type { PendingQuestion, TenantQuestionAnswerReceipt, TenantPendingQuestion } from './model.ts'
+import { TenantQuestionId } from './model.ts'
+import type { TenantQuestionOutcome } from './model.ts'
+import { answerPayloadSchema, toAnswer } from './schema.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
     tenantQuestions: TenantQuestionService
   }
 }
-
-/**
- * Opaque cross-boundary ask id: it pairs one `user-question/asked` with its
- * `user-question/decided` and names the ask on the business surface.
- * Channel-issued (one fresh id per ask), so two asks of one session — or asks of
- * two sessions that reused a caller-provided question id — stay distinguishable.
- */
-export type TenantQuestionId = Branded<'TenantQuestionId'>
-
-/**
- * Brand a freshly minted ask id (a plain cast — zero runtime cost).
- * @param id - the uuid to brand.
- * @returns the branded ask id.
- */
-export function TenantQuestionId(id: string): TenantQuestionId {
-  return id as TenantQuestionId
-}
-
-/**
- * How one ask ended. `'timed-out'` is this channel's own configured deadline;
- * the user-questions seam's longer deadline withdraws the ask instead and
- * records `'cancelled'`.
- */
-export type TenantQuestionOutcome = 'answered' | 'timed-out' | 'cancelled'
-
-/** One ask the ambient subject may still answer. */
-export interface TenantPendingQuestion {
-  /** Id the answer must name. */
-  readonly id: TenantQuestionId
-  /** The session whose waiting tool call the answer wakes. */
-  readonly sessionId: Session['id']
-  /** The ask exactly as the tool call submitted it. */
-  readonly questions: readonly AskUserQuestionItem[]
-  /** Epoch milliseconds this ask's answer deadline falls at. */
-  readonly expiresAtMs: number
-}
-
-/** Acknowledgement of one accepted answer. */
-export interface TenantQuestionAnswerReceipt {
-  /** The ask that was resolved. */
-  readonly questionId: TenantQuestionId
-  /** The session whose tool call was woken. */
-  readonly sessionId: Session['id']
-}
-
-declare module '@deepseek-ai/dsh-session/types' {
-  interface SessionEventMap {
-    /**
-     * A question was put to the tenant's business plane — log-only record,
-     * durable, replayable, never in the model transcript (like `approval/*`;
-     * NOT a surface event, carries no `surfaceOp`). `id` pairs it with the
-     * `user-question/decided` that resolves it, and `questions` is the ask
-     * exactly as the tool call submitted it, so a business subscriber renders
-     * the question from this event alone. The model learns the question from its
-     * own tool call and the answer from the tool result.
-     */
-    'user-question/asked': {
-      /** Ask id, echoed by the answer and by `user-question/decided`. */
-      id: TenantQuestionId
-      /** Questions put to the business plane, in submission order. */
-      questions: AskUserQuestionItem[]
-    }
-    /**
-     * How a prior `user-question/asked` (same `id`) ended — log-only, durable,
-     * never in the model transcript. Appended exactly once, when the outcome is
-     * known: `'answered'` carries the accepted answer, `'timed-out'` is this
-     * channel's configured deadline, and `'cancelled'` is a withdrawn ask (turn
-     * cancellation, or the seam's own longer deadline).
-     */
-    'user-question/decided': {
-      /** Ask id this resolves. */
-      id: TenantQuestionId
-      /** How the ask ended. */
-      outcome: TenantQuestionOutcome
-      /** The accepted answer; present exactly when `outcome` is `'answered'`. */
-      answer?: AskUserQuestionAnswer
-    }
-  }
-}
-
-/**
- * Milliseconds a question waits for a business answer before the ask rejects
- * with this channel's timeout. Deployment-varying rather than fixed: a deployment
- * whose business plane answers within seconds wants a short wait, while one whose
- * staff answer from a queue wants minutes.
- */
-const DEFAULT_ANSWER_TIMEOUT_MS = 60_000
-
-/**
- * Service configuration.
- *
- * `answerTimeoutMs` must stay below the `user-questions` seam's own
- * `answerTimeoutMs`: reaching the seam's deadline withdraws the ask through the
- * provider's abort signal, so a longer window here would leave the model with the
- * seam's generic no-answer failure instead of this channel's explicit timeout.
- */
-export interface Config {
-  /** Milliseconds an unanswered question waits before `ask()` rejects with the timeout. */
-  answerTimeoutMs?: number
-}
-
 /**
  * One business-plane method's call into {@link TenantQuestionService}: the
  * carrier answers the method's wire name with `questions` under the authority of
@@ -155,33 +57,6 @@ export const TENANT_QUESTION_METHODS: ReadonlyMap<string, TenantQuestionMethod> 
     ['tenantQuestion.list', async questions => questions.list()],
     ['tenantQuestion.answer', async (questions, payload) => await questions.answer(payload)],
   ])
-
-/** One ask this process is waiting to answer. */
-interface PendingQuestion {
-  /** Ask id: the key of the pending table and the id an answer names. */
-  readonly id: TenantQuestionId
-  /** Tenant whose business plane may answer. */
-  readonly tenant: TenantId
-  /** Subject whose business plane may answer. */
-  readonly user: UserId
-  /** Session the question was asked in: the log the audit pair lands in. */
-  readonly session: Session
-  /** Questions as the log recorded them. */
-  readonly questions: AskUserQuestionItem[]
-  /** Epoch milliseconds the answer deadline falls at. */
-  readonly expiresAtMs: number
-  /** Resolve the waiting tool call. */
-  readonly resolve: (answer: AskUserQuestionAnswer) => void
-  /**
-   * Reject the waiting tool call. The reason is an `Error` in every path this
-   * channel decides, and the session log's own thrown value when the resolution
-   * append failed — handed on rather than replaced, so the turn learns what the
-   * log actually refused.
-   */
-  readonly reject: (reason?: unknown) => void
-  /** Detach this ask's deadline and abort listener; assigned before the ask is registered. */
-  release?: () => void
-}
 
 /**
  * Tenant question channel: the user-questions provider a multi-tenant deployment
@@ -441,144 +316,8 @@ function hasOpenTurn(events: readonly SessionEvent[]): boolean {
   return false
 }
 
-/**
- * The answer payload schema for one subject's live asks: one branch per live ask,
- * each binding the payload to that ask's session and question id and validating
- * the answer against the questions it asked.
- *
- * Built from the live asks rather than declared, because "answerable" is exactly
- * this subject's live asks: a question already answered, timed out, or cancelled
- * — or one another subject is being asked — has no branch, so its answer cannot
- * be accepted here.
- *
- * @param live - the ambient subject's live asks, in ask order.
- * @returns a schema that accepts only an answer to one of them.
- */
-function answerPayloadSchema(live: readonly PendingQuestion[]) {
-  if (live.length === 0) return NOTHING_ASKED_SCHEMA
-  return zod.union(live.map(pending => zod.strictObject({
-    sessionId: zod.literal(String(pending.session.id)),
-    questionId: zod.literal(String(pending.id)),
-    answer: answerSchemaFor(pending.questions),
-  })))
-}
 
-/**
- * The answer object as any ask reads it: item ids, chosen labels, and optional
- * text. It carries only what is true of every ask — {@link answerSchemaFor} adds
- * the ask-specific constraints on top — and it is also the `answer` field of
- * {@link NOTHING_ASKED_SCHEMA}, so both payload branches parse into one answer
- * representation.
- */
-const ANSWER_OBJECT_SCHEMA = zod.object({
-  answers: zod.array(zod.strictObject({
-    id: zod.string().min(1),
-    selected: zod.array(zod.string()),
-    custom: zod.string().optional(),
-  })),
-})
-
-/**
- * The payload schema when the ambient subject has no live ask: the fields are
- * read as written and one issue reports the actual problem, so an answer that
- * arrives after its question was resolved fails like every other invalid payload
- * instead of looking like a field error.
- */
-const NOTHING_ASKED_SCHEMA = zod.strictObject({
-  sessionId: zod.string(),
-  questionId: zod.string().min(1),
-  answer: ANSWER_OBJECT_SCHEMA,
-}).refine(() => false, {
-  path: ['questionId'],
-  message: 'no question is waiting for an answer in this session and subject',
-})
-
-/**
- * The answer schema for one ask: one item per asked question, no item for
- * anything else, at most one label where the question is single-select, and every
- * item carrying an offered label or text. Complete by construction, so the asker
- * receives the whole batch answer it awaits.
- *
- * @param questions - the ask's questions, as the log recorded them.
- * @returns a schema accepting exactly the answers that ask can be given.
- */
-function answerSchemaFor(questions: readonly AskUserQuestionItem[]) {
-  const asked = new Map(questions.map(question => [question.id, question]))
-  return ANSWER_OBJECT_SCHEMA.superRefine((answer, ctx) => {
-    const answered = new Set<string>()
-    for (const [index, item] of answer.answers.entries()) {
-      const question = asked.get(item.id)
-      if (question === undefined) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['answers', index, 'id'],
-          message: `question ${JSON.stringify(item.id)} was not put by this ask`,
-        })
-        continue
-      }
-      if (answered.has(item.id)) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['answers', index, 'id'],
-          message: `question ${JSON.stringify(item.id)} is answered twice`,
-        })
-      }
-      answered.add(item.id)
-      const offered = (question.options ?? []).map(option => option.label)
-      for (const [position, label] of item.selected.entries()) {
-        if (!offered.includes(label)) {
-          ctx.addIssue({
-            code: 'custom',
-            path: ['answers', index, 'selected', position],
-            message: `question ${JSON.stringify(item.id)} offers no option ${JSON.stringify(label)}`,
-          })
-        }
-      }
-      if (question.multiSelect !== true && item.selected.length > 1) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['answers', index, 'selected'],
-          message: `question ${JSON.stringify(item.id)} accepts one option`,
-        })
-      }
-      if (item.selected.length === 0 && (item.custom ?? '').trim() === '') {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['answers', index, 'custom'],
-          message: `question ${JSON.stringify(item.id)} is answered with neither an offered option nor text`,
-        })
-      }
-    }
-    for (const id of asked.keys()) {
-      if (!answered.has(id)) {
-        ctx.addIssue({ code: 'custom', path: ['answers'], message: `question ${JSON.stringify(id)} is not answered` })
-      }
-    }
-  })
-}
-
-/**
- * Normalize one parsed answer into the seam's own answer type.
- *
- * The parse accepts the wire's spelling of an absent text answer (`custom` absent
- * or undefined — the same JSON), while the domain type carries no `custom` field
- * unless the answer has text. The copy is also what the log snapshots, so no
- * caller-owned value reaches the session, and it gives the accepted answer one
- * form for both the resolution event and the waiting tool call.
- *
- * @param answer - the parsed answer payload.
- * @returns the answer in the domain's own representation.
- */
-function toAnswer(answer: {
-  answers: { id: string; selected: string[]; custom?: string | undefined }[]
-}): AskUserQuestionAnswer {
-  return {
-    answers: answer.answers.map(item => ({
-      id: item.id,
-      selected: [...item.selected],
-      ...item.custom === undefined ? {} : { custom: item.custom },
-    })),
-  }
-}
-
+export type { Config } from './config.ts'
+export { TenantQuestionId } from './model.ts'
+export type { TenantQuestionAnswerReceipt, TenantQuestionOutcome, TenantPendingQuestion } from './model.ts'
 export default TenantQuestionService

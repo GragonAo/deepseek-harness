@@ -26,6 +26,8 @@ import { PostgresSessionPersistence } from '@deepseek-ai/dsh-session-persistence
 import { SPINE, workDir } from './spine.ts'
 import type { SpineRow } from './spine.ts'
 import { TenantMcpCallMeta } from './mcp-meta.ts'
+import { TenantLogExporter } from './log-exporter.ts'
+import * as TelemetryIdentity from './telemetry-identity.ts'
 import { seedSystemServers } from './mcp-external.ts'
 import type { McpServerConfig, TenantApp, TenantAppConfig } from './types.ts'
 
@@ -45,6 +47,13 @@ export async function createTenantApp(config: TenantAppConfig): Promise<TenantAp
     const fiber = await mountSpineRow(ctx, row, config)
     if (fiber !== undefined) mounted.push({ what: `组合行 ${row.id}（${row.module}）`, fiber })
   }
+  // 遥测身份补全挂在组合行之后：它等 `sessionTelemetry` 服务，而那个服务由 `session-telemetry-otel`
+  // 这一行提供。行挂完之后再挂，`apply` 立刻就跑，不必等第一次注入变更。
+  const telemetryIdentityWhat = '组合行 telemetry-identity（会话遥测的租户面身份）'
+  mounted.push({
+    what: telemetryIdentityWhat,
+    fiber: await mountLabeled(telemetryIdentityWhat, async () => ctx.plugin(TelemetryIdentity)),
+  })
   const external = config.mcp?.external
   if (external?.enabled === true) {
     // 注册表形态：MCP 服务器由库里的两份清单决定（系统管理员一份、每个用户一份），按会话合并挂载。
@@ -218,6 +227,18 @@ function spineRowMounted(config: TenantAppConfig, id: string): boolean {
   return override?.enabled === true || (override?.enabled === undefined && row.disabled === undefined)
 }
 
+/**
+ * 是否挂标准输出的日志导出器。
+ *
+ * 默认挂：一个进程不导出日志，等于把每一处日志埋点都作废。只有显式 `log.console: false` 时
+ * 才不挂——那一档留给测试与嵌入式调用，它们自己接管日志。
+ * @param config - 已校验的租户配置。
+ * @returns 是否挂载。
+ */
+function consoleExportMounted(config: TenantAppConfig): boolean {
+  return config.log?.console !== false
+}
+
 /** 一次静态挂载：`id` 用于诊断，`mount` 是挂载本身。 */
 interface StaticMount {
   readonly id: string
@@ -228,6 +249,11 @@ interface StaticMount {
 function staticMounts(config: TenantAppConfig): readonly StaticMount[] {
   const sandbox = config.sandbox
   return [
+    // 先挂日志导出器：它是整个进程唯一往标准输出写日志的那一块，晚于任何一块挂上，
+    // 那些块在启动期记的行就只落在内存环形缓冲里，运维看不到。
+    ...consoleExportMounted(config)
+      ? [{ id: 'log-exporter', mount: async (ctx: Context) => ctx.plugin(TenantLogExporter) }]
+      : [],
     { id: 'web-server', mount: async ctx => ctx.plugin(WebServer, { host: config.http.host, port: config.http.port }) },
     { id: 'session-store', mount: async ctx => ctx.plugin(SessionStore) },
     { id: 'tenant-registry', mount: async ctx => ctx.plugin(TenantRegistry) },

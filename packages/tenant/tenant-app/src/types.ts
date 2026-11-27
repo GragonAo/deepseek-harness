@@ -261,6 +261,17 @@ export interface TelemetryConfig {
   readonly url?: string
 }
 
+/** 日志导出配置。 */
+export interface LogConfig {
+  /**
+   * 是否把日志打到标准输出，默认 `true`。
+   *
+   * 关掉之后进程仍然收日志（租户面的每个入口都照旧记录），但没有任何导出器，那些行只留在内存
+   * 环形缓冲里——这一档是给测试与嵌入式调用准备的，生产部署不应关它。
+   */
+  readonly console?: boolean
+}
+
 /** 附带的浏览器界面开关（管理面与业务面各自的线协议参考）。 */
 export interface SurfacesConfig {
   /** 业务面是否提供 `GET /api/openapi.json` 与 `/api/swagger`。 */
@@ -338,6 +349,8 @@ export interface TenantAppConfig {
   readonly web?: WebConfig
   /** 遥测配置；不给则不上报。 */
   readonly telemetry?: TelemetryConfig
+  /** 日志导出配置；不给则打到标准输出。 */
+  readonly log?: LogConfig
   /** 附带界面的开关。 */
   readonly surfaces?: SurfacesConfig
   /** 工具呈现方式与工具并发上限。 */

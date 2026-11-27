@@ -1,0 +1,67 @@
+# Agent Note: Tenant-face module layering, with the plugin class kept in the entry file
+
+Status: implemented
+
+English | [中文](2026-11-27-tenant-face-module-layering.zh.md)
+
+## Problem
+
+The tenant face carried its implementation in entry files. Three files exceeded a thousand lines, and `src/index.ts` was the implementation rather than the package's surface: `tenant/src/index.ts` held branded ids, sandbox layout constants, four `AsyncLocalStorage` authorities, and the registry in one 726-line file whose concerns the package README already listed as separate bullets; `agent-http/src/console.ts` was 1392 lines of which 1458 were a single `CONSOLE_HTML` template literal containing the operator page's CSS and its 1150-line browser script; `fs-http/src/index.ts` mixed the service class with twelve pure representation helpers. Reading any one concern meant scrolling past the others, and a change to, say, ETag derivation opened a file that also owns authentication.
+
+The neighbouring packages already use named modules for implementation (`session-telemetry/coordinator.ts`, `storage-postgres/backend.ts`, `container-transport/pty-session.ts`); the tenant group mostly did not.
+
+## Decision
+
+**Each refactored package splits by layer, not by feature.** `tenant` now has `ids` (branded ids and partition names), `layout` (directory conventions, sandbox mounts, session working directory), `authority` (the four request-scope stores), `partition` (`ctx.partitionScope`), `request-trace`, `types`, and `errors`. `fs-http` gains `config` (defaults and writable-scope validation) and `representation` (ETag, content type, conditional requests, response construction). `agent-http`'s console becomes `console/{styles,script,page,index}`.
+
+**The plugin class and its `Config` interface stay declared in `src/index.ts`.** This is not a style preference: `scripts/gen-config-catalog.ts` recognises a plugin only as a class declared in the package's entry file, so moving `TenantRegistry` to `registry.ts` and `TenantFsHttp` to `service.ts` silently deleted both packages' sections from `docs/config-catalog.md` — they reappeared only when the classes returned to the entries. The rule was discovered by running the generator, and each entry's module docstring now states it so the next move attempt fails loudly.
+
+**The console page split is byte-exact.** The styles, the browser script, and the page skeleton became three modules composed by `array.join('\n')`, so the served text is character-identical to what the single literal produced. That equality was checked during the change against a dump of the original template rather than assumed: the template contained nine escaped `\\` sequences, and comparing the *rendered* original against the composed page matched at 55,957 characters.
+
+**The two container providers split by layer as well.** `container-docker` gains `config` (its `Config` and the timeout, idle, and output defaults it documents) and `mounts` (the bind-mount argument and the missing-source diagnostic); `container-k8s` gains `config`, `mounts` (the mount table, source normalization, and the writable-parent insertion), and `status` (the observed-status type, its rendering, and `kubectl` output parsing). Both entries keep the plugin class and re-export every name they exported before, so `container-transport`, `subprocess-container`, and the tenant app keep importing the same surface.
+
+**The provider defaults stay duplicated between the two providers.** Around twenty timeout and output constants hold identical values, and `raceAbort` is a deliberate mirror whose k8s copy carries a `jscpd:ignore` block recording the reason: a shared home would put provider lifecycle plumbing into the transport seam. Extracting the constants meets the same objection and would add to a published seam package's surface, so the duplication stays and this Note records it rather than the code re-litigating it.
+
+**The last two oversized files split the same way.** `tenant-app`'s parser becomes `config/reader` (the down-drilling `Reader`, its error type, and the `present` helper), `config/env` (the fixed environment-override table), `config/sections` (one `read<Section>` per section), and `config/load` (read, parse, override, validate); `src/config.ts` keeps only the three names its consumers import. `tenant-questions` gains `model` (ask id, outcome, pending ask, receipt), `config` (the answer deadline and its `Config`), and `schema` (the answer payload schemas built from the live asks); its entry keeps the service class, the method map, the pending table, and the open-turn precondition.
+
+**The admin carrier's entry sheds its wire helpers.** `agent-http/src/index.ts` keeps the carrier class, and its eight pure helpers — inbound-header normalization, response reconstruction, the session-addressed request read, the `session-not-found` answer, the SSE frame filter and its pull-driven re-emitter, the JSON error, and the `bad-request` envelope — move to `wire.ts`. The entry drops from 579 to 395 lines with no export added and none removed.
+
+**The session store delegates three concerns.** `session-persistence-postgres/src/store.ts` keeps the seam methods and the per-session binding table, and hands out `rows.ts` (row↔domain mapping, event encoding, the index-advance fold, the tenant-agreement check), `schema.ts` (`PostgresSchema`: idempotent partition and index-table materialization, owning its own memo state), and `writes.ts` (the multi-row append and the index upsert, both on the caller's transaction). Entry 533 → 325.
+
+**The external-MCP plugin splits into types, resolution, and reconciliation.** `mcp-external/src/index.ts` keeps the plugin metadata, `Config`, the two server-tier selections, `mountAgent`, and `apply`; `types.ts` holds the exported type surface, `resolve.ts` holds `toClientConfig`, and `reconcile.ts` holds the mount-book reconciliation. Entry 531 → 262. `Config` stays in the entry beside its schemastery schema because a type-only re-export of the name collides with the same-named value export (`TS2323`), so a plugin whose config is both a type and a schema keeps both in the entry — the one documented exception to "`Config` prefers `config.ts`".
+
+**The layout is one written rule, so the next package does not invent a fifth.** Recorded here because the group has no standing layout doc and `packages/README.md` belongs to another change:
+
+- `src/index.ts` holds the plugin class and its `Config` when they share a reason to change, plus re-exports of everything else. The class MUST be declared in the entry: `scripts/gen-config-catalog.ts` classifies the package as `library` otherwise and its section disappears from `docs/config-catalog.md`.
+- Everything else is a module named for its layer: `config` (the config shape and its defaults), `types`/`model` (types only), `wire`/`representation`/`mounts`/`status` (pure helpers, no I/O), `authority`/`layout`/`partition` (request scope and path conventions), `schema` (validation). `Config` may live in `config.ts` and be re-exported — the generator follows the re-export — which is the preferred placement because it leaves the entry thinner.
+- A module imports across packages by package name, and within its package by relative path with the `.ts` extension.
+
+**The administration service delegates its filesystem work.** `tenant-admin/src/index.ts` keeps the record surface — CRUD, enable/disable, membership, user admission — and hands directory provisioning and archiving to `provisioning.ts`: `provisionTenant` (partition plus directories), `provisionTenantDirectories` (directories only, for the hydration replay that must not re-provision a partition), `provisionDeploymentRoots`, `provisionUserDirectories`, `archiveTenantDirectories`, and the private cross-device move. The entry drops from 519 to 440 lines and stops importing `node:fs`; hydration keeps its own behaviour because the directory-only entry point exists.
+
+**Splitting stops at the class boundary — with one exception, a named collaborator.** The two container runtime entries (933 and 869 lines) and the console's browser script (1158) keep a whole class and one self-contained asset: their methods are one lifecycle, and slicing them across files would trade navigability for indirection and risk behavior drift. Extracting a collaborator is different and allowed: it has its own name, one job, no knowledge of the class's other state, and the class delegates to it — `tenant-admin/provisioning.ts` is that shape. The test is whether the extracted module can be described without referring to the class; `provisionTenantDirectories` passes, `handleTheSecondHalfOfCreate` would not.
+
+**The public surface is unchanged.** Every previously exported name is still exported from each package entry, and no name that was module-private became public, so no consumer — `tenant-app`, the admin carrier, the file carrier, the two providers' own consumers, or any test — changed an import.
+
+## Alternatives considered
+
+**Move the plugin class into a role module and teach the catalog generator to follow re-exports.** Rejected for this change, not on merit: the generator is a repository gate whose behaviour other packages depend on, and widening it belongs in its own change with its own tests. The cost is recorded below as deferred work, and the entry-file constraint is documented instead.
+
+**Split by feature slices (e.g. `auth/`, `layout/`, `partition/`) with one file each.** Rejected: these packages have one service and one job; the natural seam is the layer (configuration, pure helpers, request-scope state, service), and feature folders would have produced directories holding a single small file.
+
+**Leave the large files alone and only add comments.** Rejected: the complaint was navigability, and comments do not reduce the distance between two concerns that share a file.
+
+**Split the browser script further, by wire client / state / rendering.** Deferred rather than rejected: it is now an isolated asset with no cross-module imports, so the remaining 1070 lines cost readers less than they did, and reworking the page's script needs the console's behaviour pinned first.
+
+**Export only what another module imports.** A declaration promoted from private to exported enters `verify-export-jsdoc`'s scope, so the split pulled roughly 46 formerly private declarations — and all twenty accessors of the config `Reader` — into the documentation gate in one step; the layering is only finished when each carries contract JSDoc with its parameters and return. The same discipline keeps `knip` quiet: an export nothing imports is reported as unused, so a helper that a single sibling module needs is better moved beside it than exported.
+
+**The authorization prologue is stated once; the duplicate-code metric did not move.** `enterTenantCaller` in `tenant/src/request-auth.ts` owns "authenticate → treat a credential that proves no tenant as absent → resolve membership → record the identity on the trace", and both carriers call it with their own authenticator (passed in as a function, so the package does not depend on the auth seam) and their own refusal prose. A three-scan audit for dead code found nothing to remove: no unused file or export (`knip` reports zero for the group), no package-local declaration read nowhere, and no private member without a `this.` reference. The extraction did **not** shrink jscpd's carrier pair — it grew from 18 to 21 lines, because the call shape itself repeats — so the win is one home for one rule, not a lower clone count.
+
+## Consequences
+
+**Bought:** every entry file in the tenant group that carried more than one concern now carries one: `tenant/src/index.ts` 710 → 183, `fs-http` 638 → 338, `container-docker` 1097 → 869, `container-k8s` 1468 → 933, `tenant-questions` 584 → 323, and `tenant-app/src/config.ts` 735 → a 12-line re-export over four named modules, with `agent-http/src/index.ts` 579 → 395 once its wire helpers moved out `tenant-admin/src/index.ts` 519 → 440 once directory provisioning became a collaborator, `session-persistence-postgres/src/store.ts` 533 → 325, and `mcp-external/src/index.ts` 531 → 262. The operator console's page assets are named for what they are. Each module now has one reason to change, and the entry files read as a surface plus the one declaration the tooling demands.
+
+**Cost:** twenty-six more files and one more level of indirection when tracing a call. Comments were rewritten in Chinese and condensed to contract statements, so the diff is not a pure move — the prose had to be re-derived rather than relocated, which is a review cost paid once.
+
+**Deferred:** the browser-script split above, and the extraction of the two providers' duplicate defaults. Extending `gen-config-catalog` to accept a plugin class re-exported from the entry would let future packages reach the fully re-exported layout the rest of the repository uses.
+
+**Evidence:** `pnpm exec vitest run packages/tenant` → 45 files / 632 tests pass, unchanged from before the refactor, including `container-docker` 63, `container-k8s` 57, and `tenant-app` 60. `pnpm exec tsc -b` on the eight touched projects exits 0. `pnpm run gen-config-catalog` reports the catalog in sync with every tenant facade's section present. `oxlint` reports nothing in the modules this change created; the errors it does report in these packages are in code this change did not write.

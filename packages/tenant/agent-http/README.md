@@ -4,6 +4,10 @@
 
 载体不持有任何 agent 或会话状态。当存在 `webServer` 服务时，载体自行注册 `/api` 前缀路由——一个取代单用户 `client-connection` 信任围栏的 node:http fetch 桥，因此 `dsh web` 无需额外适配器即可对外提供多租户 API——并默认提供两个免鉴权的浏览器界面。`GET /openapi.json` 提供生成的 OpenAPI 3.1 文档，`/swagger` 提供 Swagger UI（其静态资源读取自随包携带的 `swagger-ui-dist`）；设置 config `openapi: false` 可同时关闭这两个端点。`GET /console` 提供一个自包含的运维页面——无构建步骤、不加载外部资源——它驱动本载体自身的线协议来运行会话生命周期（`session.*` 加上 `events.mux` 流）、查看或写入按租户隔离的凭据（`credentials.describe`/`.set`/`.unset`），以及配置模型供应商（`llm.providers`、`llm.models`、`llm.discoverModels`，以及对 `llm-pi-ai` 和 `agent-default-model` 的 `settings.update`/`.mutate`）。租户页是例外：该页驱动管理载体的 `/admin` 前缀（`tenants.*`、`members.*`、`users.ensure`——见 [`@deepseek-ai/dsh-tenant-admin-http`](../tenant-admin-http/README.md)），因为租户管理不属于本载体的协议。设置 config `console: false` 可关闭该页面。供应商页写入的路由配置只声明 `apiKeyEnv` 凭据引用，密钥本身经由凭据接缝存放，因此没有秘密进入设置文档。凭据页在构造上就是单向无值的：它只渲染 `CredentialView` 的字段，写入的值提交后不再回显。由于凭据接缝不提供枚举方法，该页以引用名作为输入，而非列出可选项。两个界面都不持有租户数据：控制台只是一个外壳，它发出的每个请求都携带运维者自己的持有者令牌。鉴权与租户解析在任何方法运行前即失败关闭：`TenantAuthError` 返回带 `WWW-Authenticate: Bearer` 的 401，`TenantError`（`TENANT_UNKNOWN`/`TENANT_DISABLED`/`NOT_A_MEMBER`）返回 403，其余异常记录日志后返回 500。管理令牌不享受任何豁免：租户管理由 [`@deepseek-ai/dsh-tenant-admin-http`](../tenant-admin-http/README.md) 在 `/admin` 提供，而携带管理作用域却未指明租户的凭证在这里会被拒绝。
 
+## 日志与链路
+
+整个交换跑在 `@deepseek-ai/dsh-tenant` 的共享入口观察器（`observeFetchRequest`）里，所以相关性 id 早于鉴权就位：被拒绝的请求与通过的请求带着同一个 id。载体记两行访问日志——`request.start` 与 `request.end`，后者带状态、耗时以及凭证证明的租户与主体（`tenant=`、`user=`；鉴权阶段就失败的请求没有身份，因此也没有这两个字段）；状态决定严重级（5xx→`error`、4xx→`warn`、其余→`info`）。`x-request-id` 回写在响应头上：调用方给了就沿用（形状不合则新发），没给就新发一个。网关、会话持久化、容器沙箱这些下游在日志里报出自己属于哪次请求，靠的是同一个 id 作用域，载体不必逐处传递。
+
 ## Model Experience
 
 None, as the package only authenticates and scopes one gateway request; nothing here reaches a model request.

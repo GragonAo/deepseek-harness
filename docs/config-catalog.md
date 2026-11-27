@@ -120,7 +120,7 @@ export interface Config {
 }
 ```
 
-Source: [`packages/tenant/agent-http/src/index.ts:104`](../packages/tenant/agent-http/src/index.ts)
+Source: [`packages/tenant/agent-http/src/index.ts:106`](../packages/tenant/agent-http/src/index.ts)
 
 <a id="deepseek-aidsh-agent-instructions"></a>
 
@@ -740,7 +740,7 @@ export interface Config {
 }
 ```
 
-Source: [`packages/tenant/container-docker/src/index.ts:96`](../packages/tenant/container-docker/src/index.ts)
+Source: [`packages/tenant/container-docker/src/config.ts:9`](../packages/tenant/container-docker/src/config.ts)
 
 <a id="deepseek-aidsh-container-k8s"></a>
 
@@ -812,6 +812,23 @@ export interface Config {
    * {@link claimRoot}——hostPath 模式下没有 claim 可投影。
    */
   assetMounts?: AssetMount[]
+  /**
+   * 长期共享资产卷：整块只读挂到 {@link assetsRoot}，provider 不按层切子目录。
+   *
+   * 与 {@link assetMounts} 的分工是概念上的：这里说的是一整份额外的只读卷，卷里有哪些目录
+   * （Python 运行时、系统层、字体……）由部署自己的程序配置解释，因此换布局不用改这份配置，
+   * 卷里缺什么也要等到下游真正去读时才暴露。`assetMounts` 说的是「某一层改由另一块 claim
+   * 承载」，路径由层自己决定。两者可以同时使用。
+   */
+  assetsClaim?: string
+  /**
+   * {@link assetsClaim} 在沙箱里的挂载点；与它必须成对出现。
+   *
+   * 位于它之下的同路径挂载（如 `systemRoot`、`pythonRoot`）不再单独挂载：它们已经随整卷
+   * 可见，再挂一次只会让同一份数据出现在两条路径上。挂载点在卷里不存在时 Pod 起不来，
+   * 这是有意的——静默给一个空目录会把问题推到沙箱内部。
+   */
+  assetsRoot?: string
   /** 宿主机上按 subject 分目录的根，挂到 `/global`。不设置则跳过该挂载。 */
   usersRoot?: string
   /** 存放全局 skill 树的宿主机目录，以只读方式挂到同一路径。 */
@@ -931,6 +948,25 @@ export interface Config {
    * 只是写法换成 quantity：`2` 表示两核。
    */
   cpuLimit?: number
+  /**
+   * 沙箱 Pod 的节点标签选择器，形状同 k8s `spec.nodeSelector`。
+   *
+   * 省略（默认）即不写：沙箱由调度器按集群常规规则落点，与其它工作负载一致。
+   */
+  nodeSelector?: Record<string, string>
+  /**
+   * 沙箱 Pod 容忍的污点，形状同 k8s `spec.tolerations`。
+   *
+   * 省略（默认）即不写，节点污点照常生效：多节点集群里 master / control-plane 通常带
+   * `node-role.kubernetes.io/control-plane:NoSchedule`，配一个 `[{ operator: 'Exists' }]`
+   * 就等于允许沙箱落到控制面节点上。要无视某类污点必须由站点显式声明。
+   */
+  tolerations?: Record<string, unknown>[]
+  /**
+   * 沙箱 Pod 的亲和性，形状同 k8s `spec.affinity`。省略（默认）即不写；
+   * 「沙箱与宿主同节点」这类约束用 `podAffinity` 显式表达，而不是由 provider 猜。
+   */
+  affinity?: Record<string, unknown>
 }
 
 /**
@@ -960,7 +996,7 @@ export interface PythonSandboxEnv {
 }
 ```
 
-Source: [`packages/tenant/container-k8s/src/index.ts:146`](../packages/tenant/container-k8s/src/index.ts)
+Source: [`packages/tenant/container-k8s/src/config.ts:96`](../packages/tenant/container-k8s/src/config.ts)
 
 <a id="deepseek-aidsh-cordis-host-runner"></a>
 
@@ -2040,7 +2076,7 @@ export interface Config {
 }
 ```
 
-Source: [`packages/tenant/mcp-external/src/index.ts:79`](../packages/tenant/mcp-external/src/index.ts)
+Source: [`packages/tenant/mcp-external/src/index.ts:82`](../packages/tenant/mcp-external/src/index.ts)
 
 <a id="deepseek-aidsh-message-feedback"></a>
 
@@ -3217,37 +3253,38 @@ Source: [`packages/core/system-prompt/src/index.ts:186`](../packages/core/system
 ## `@deepseek-ai/dsh-tenant`
 
 ```ts config-catalog
-/** Plugin configuration. */
+/** 插件配置。 */
 export interface Config {
-  /** Tenant records registered at boot; `register` brand-casts each id. */
+  /** 启动时注册的租户记录；`register` 会铸造每个 id。 */
   tenants?: TenantInput[]
 }
 
 /**
- * One tenant record a cordis.yml supplies: the wire shape of {@link Tenant}
- * with a plain-string `id` that config registration brands on the way in.
+ * cordis.yml 里的一条租户记录：{@link Tenant} 的线上形态。
+ *
+ * 差别只有 `id` 是裸字符串——注册时品牌铸造为 {@link TenantId}。
  */
 export interface TenantInput {
-  /** Tenant id, brand-cast to {@link TenantId} when the record is registered. */
+  /** 租户 id，注册时铸造为 {@link TenantId}。 */
   id: string
-  /** Display name recorded on the tenant. */
+  /** 展示名。 */
   name: string
-  /** Tenant-private root for settings, credentials, and skills on the API host. */
+  /** 租户私有根：设置、凭据与技能都在这下面。 */
   dataRoot: string
-  /** Host directory bind-mounted into the tenant container at `/workspace`. */
+  /** 绑定到容器 `/workspace` 的宿主目录。 */
   workspaceRoot: string
-  /** Optional host directory of tenant tooling, bind-mounted read-only at `/tools`. */
+  /** 可选：租户自己的工具目录，只读绑到 `/tools`。 */
   toolsRoot?: string
-  /** A disabled tenant must serve no request. */
+  /** 停用的租户不得服务任何请求。 */
   enabled?: boolean
-  /** Egress policy for the tenant's container. */
+  /** 租户容器的出网策略。 */
   network?: 'none' | 'internal'
-  /** Authenticated subjects admitted to this tenant; absent or empty means open to any subject. */
+  /** 被接纳的主体；缺省或为空表示对任意已认证主体开放。 */
   members?: string[]
 }
 ```
 
-Source: [`packages/tenant/tenant/src/index.ts:352`](../packages/tenant/tenant/src/index.ts)
+Source: [`packages/tenant/tenant/src/index.ts:38`](../packages/tenant/tenant/src/index.ts)
 
 <a id="deepseek-aidsh-tenant-admin"></a>
 
@@ -3271,7 +3308,7 @@ export interface Config {
 }
 ```
 
-Source: [`packages/tenant/tenant-admin/src/index.ts:75`](../packages/tenant/tenant-admin/src/index.ts)
+Source: [`packages/tenant/tenant-admin/src/index.ts:82`](../packages/tenant/tenant-admin/src/index.ts)
 
 <a id="deepseek-aidsh-tenant-admin-http"></a>
 
@@ -3293,7 +3330,7 @@ export interface Config {
 }
 ```
 
-Source: [`packages/tenant/tenant-admin-http/src/index.ts:74`](../packages/tenant/tenant-admin-http/src/index.ts)
+Source: [`packages/tenant/tenant-admin-http/src/index.ts:76`](../packages/tenant/tenant-admin-http/src/index.ts)
 
 <a id="deepseek-aidsh-tenant-admin-postgres"></a>
 
@@ -3344,42 +3381,37 @@ Source: [`packages/tenant/tenant-auth-jwt/src/index.ts:23`](../packages/tenant/t
 Requires: `tenantAuth` · `tenants`
 
 ```ts config-catalog
-/** Surface configuration. */
+/** 文件面配置。 */
 export interface Config {
-  /** Prefix the surface answers on. */
+  /** 应答前缀。 */
   path?: string
-  /** Deployment root of the cross-case work directories; without it the `global` scope is unavailable. */
+  /** 跨案件工作目录的部署根；缺省时 `global` 作用域不可用。 */
   usersRoot?: string
-  /** Deployment root of the system tree; without it the `system` scope is unavailable. */
+  /** 系统树的部署根；缺省时 `system` 作用域不可用。 */
   systemRoot?: string
-  /** Largest accepted `PUT` body in bytes. */
+  /** 接受的 `PUT` 请求体上限（字节）。 */
   maxBytes?: number
   /**
-   * Scopes this deployment accepts a write or a delete into, as scope names.
-   * Defaults to `session` and `user`; naming another one (typically `global`,
-   * whose directories hold cross-case assets a subject maintains) is the only way
-   * to let the business side write it. An unknown name refuses to load.
+   * 本部署接受写入与删除的作用域名，默认 `session` 与 `user`。
+   *
+   * 点名别的作用域（通常是 `global`，其目录存放主体维护的跨案件资产）是让它可写的唯一方式；
+   * 写了不认识的域名则拒绝加载。
    */
   writableScopes?: string[]
   /**
-   * Whether a `PUT` into the `session` scope may create the session directory it
-   * names. Defaults to `false`: the session's own first command creates that
-   * directory, so a write to a session that never ran answers
-   * `404 file-session-unknown`.
+   * `session` 作用域的 `PUT` 是否可以创建它点名的会话目录，默认 `false`。
    *
-   * A deployment whose business side uploads into a session before the model runs
-   * its first command (a user attaching a document to their opening message) sets
-   * this to `true`. The directory is then created on the host, and the sandbox's
-   * own `mkdir -p` for the same path stays idempotent, so both writers agree on
-   * one directory. The session id must be shaped like a session directory name
-   * (`/sessions/<id>` is what the sandbox would mount), and the target still
-   * resolves inside the scope root exactly as any other write does.
+   * 默认由会话自己的第一条命令创建那个目录，所以写一个从未运行过的会话会答
+   * `404 file-session-unknown`。业务侧在模型跑第一条命令之前就往会话里传文件的部署（用户把文档
+   * 附在开场消息上）把它设为 `true`：目录改由宿主建出来，沙箱随后对同一路径的 `mkdir -p` 仍然
+   * 幂等，两个写入方因此认同一个目录。会话 id 必须是会话目录名的形状
+   * （`/sessions/<id>` 正是沙箱会挂载的那一层），目标路径仍然照常解析在该作用域根之内。
    */
   createSessionDirs?: boolean
 }
 ```
 
-Source: [`packages/tenant/fs-http/src/index.ts:92`](../packages/tenant/fs-http/src/index.ts)
+Source: [`packages/tenant/fs-http/src/index.ts:60`](../packages/tenant/fs-http/src/index.ts)
 
 <a id="deepseek-aidsh-tenant-questions"></a>
 
@@ -3402,7 +3434,7 @@ export interface Config {
 }
 ```
 
-Source: [`packages/tenant/tenant-questions/src/index.ts:131`](../packages/tenant/tenant-questions/src/index.ts)
+Source: [`packages/tenant/tenant-questions/src/config.ts:21`](../packages/tenant/tenant-questions/src/config.ts)
 
 <a id="deepseek-aidsh-terminal-bash"></a>
 

@@ -498,3 +498,48 @@ describe('file surface', () => {
     }
   })
 })
+
+describe('file surface request trace', () => {
+  it('回写 x-request-id，并在访问日志里用同一个 id 报出租户与主体', async () => {
+    const deployment = layout()
+    const { ctx, token } = await boot(deployment)
+    const lines: string[] = []
+    ctx.logger.exporter({
+      levels: { default: 3 },
+      export: (message) => { lines.push(message.args.join(' ')) },
+    })
+    try {
+      const response = await ctx.tenantFsHttp.fetch(
+        request(token, '/files/user/notes.md', { headers: { 'x-request-id': 'caller-files' } }),
+      )
+      expect(response.status).toBe(200)
+      expect(response.headers.get('x-request-id')).toBe('caller-files')
+      expect(lines[0]).toContain('request.start req=caller-files surface=files method=GET path=/files/user/notes.md')
+      expect(lines[1]).toContain('request.end req=caller-files tenant=acme user=user-1 surface=files')
+      expect(lines[1]).toContain('status=200')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('读不到的路径仍是 404，但同样留下这次请求的记录', async () => {
+    const deployment = layout()
+    const { ctx, token } = await boot(deployment)
+    const lines: string[] = []
+    ctx.logger.exporter({
+      levels: { default: 3 },
+      export: (message) => { lines.push(message.args.join(' ')) },
+    })
+    try {
+      const response = await ctx.tenantFsHttp.fetch(
+        request(token, '/files/user/absent.md', { headers: { 'x-request-id': 'caller-404' } }),
+      )
+      expect(response.status).toBe(404)
+      expect(response.headers.get('x-request-id')).toBe('caller-404')
+      expect(lines[1]).toContain('req=caller-404 tenant=acme user=user-1')
+      expect(lines[1]).toContain('status=404')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+})

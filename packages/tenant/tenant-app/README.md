@@ -28,6 +28,7 @@ dsh-tenant --config /etc/dsh/tenant.config.yaml
 | `sandbox` | 沙箱后端：`docker`（本地）或 `k8s`（生产），加两侧共有的分层挂载与生命周期字段。 |
 | `permissions` | 文件与命令的权限档位，以及需要确认的动作如何处理。 |
 | `model` / `web` / `telemetry` | 默认模型、检索用的 API key 环境变量名、遥测端点。 |
+| `log` | 是否把日志打到标准输出（`console`，默认 `true`）。关掉后进程照旧记录每一条，但没有导出器，那些行只留在内存环形缓冲里——那一档只给测试与嵌入式调用。 |
 | `surfaces` | 业务面 openapi/console 与管理面 openapi 的开关。 |
 | `tools` | 工具呈现方式（`code`/`native`/`both`，默认 `both`）与 `run_code` 子调用的并发上限。 |
 | `files` | 文件面 `/files` 业务侧可写（并可删除）的作用域名，默认只有 `session` 与 `user`；用户全局目录里的跨案件资产（报告模板）要在 `writableScopes` 里点名 `global` 才写得进去。 |
@@ -38,6 +39,16 @@ dsh-tenant --config /etc/dsh/tenant.config.yaml
 校验在这一层完成：缺必填项、类型不符、同一组里给了互斥的两项、写了不存在的字段名，启动前就抛 `TenantAppConfigError` 并指出是哪个字段。拼错字段名不会静默忽略——静默忽略会让部署以为某项已生效，而实际跑的是默认值。
 
 挂载也按同一条规矩：任何一块已启用的插件加载失败，`createTenantApp` 都启动失败，并在错误里指名那一块（`组合行 <id>（<模块>）启动失败`，或静态挂载的那一块），同时把已经挂上的块释放掉——调用方拿到的是一次拒绝，而不是一个开着监听端口、连着数据库池的半成品。带 `inject` 的插件，它的 `apply` 要等注入被提供之后才执行，那时挂载调用早已返回；组合在挂完所有块之后统一核对这些被推迟的执行，所以那一类的失败同样打挂启动，而不是留下一个有缺口的服务继续对外服务——限制行没挂上、鉴权行没挂上都会话能正常开，正是必须打挂的场景。
+
+## 日志与链路埋点
+
+租户面的三个 HTTP 入口（业务面 `/api`、管理面 `/admin`、文件面 `/files`）都跑在同一个请求观察器上：入口先采纳调用方给的 `x-request-id`（形状不合就新发一个），把这条 id 放进请求作用域，然后记两条访问日志——`request.start` 与 `request.end`，后者带状态与耗时；id 同时回写到响应头上，业务客户端可以把它报出来。严重级是预置映射：5xx 记 `error`，4xx 记 `warn`，其余记 `info`，接收侧不必再配规则。身份在凭据解析成功之后才补进结束行（`tenant=`、`user=`），一次 401/403 的拒绝因此有请求 id 而没有身份——那时确实还没有身份。
+
+`src/log-exporter.ts` 的 `TenantLogExporter` 是进程里唯一往标准输出写日志的东西，缺了它所有 `ctx.logger` 调用只落在内存环形缓冲里，等于埋点作废，所以默认挂（`log.console: false` 才不挂）。它在基类之上做两件事。一是放行全部严重级：cordis 的过滤器按「配置数字小于本条级别就丢弃」工作，而它的数字是 `error=0`/`info=1`/`warn=2`/`debug=3`，默认值 `1` 会把 `warn` 静默丢掉，一次 401 的访问日志正好是 `warn`。二是在行尾补上 `[req=… tenant=… user=…]`：容器沙箱、Postgres 持久化、MCP、文件面的既有日志因此一起接上同一条链路，那些 provider 一行都不用改。补的时候只补这一行还没说过的字段——访问日志自己已经写了 `req=`/`tenant=`/`user=`，不重复。
+
+挂载了遥测后端时，`src/telemetry-identity.ts` 还在 `session-telemetry/record` 这条 waterfall 上给记录补 `tenant.id`、`user.id`、`request.id`，于是会话事件的 OTLP 导出可以按租户、按请求关联。`request.id` 是「把这条记录交出去的那次请求」：实时捕获时就是跑这一轮的那次请求，反馈触发的补发时则是记录反馈的那次请求；一轮对话活过发起它的那次 HTTP 请求时，那条记录只带租户与主体，不带请求——没有就不编。这里补的身份摆在更外层（更早挂上）的脱敏规则面前，它们照样能删掉或改写。
+
+请求作用域本身（`runWithRequestId` / `observeRequest`）住在 `@deepseek-ai/dsh-tenant`，所以另装一个 HTTP 入口也能用同一套观察器，不必各写一份访问日志格式。
 
 ## 工具呈现与并发
 
