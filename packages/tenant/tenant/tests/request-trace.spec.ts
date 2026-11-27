@@ -76,6 +76,26 @@ describe('ingress observation', () => {
     expect(spy.messages.map(message => message.type)).toEqual(['info', 'info'])
   })
 
+  it('失败码写进结束行，没有失败时结束行不带 code', async () => {
+    const ctx = new Context()
+    const spy = spyingLogger(ctx)
+    const answered = async (): Promise<number> => await observeRequest(
+      ctx.logger,
+      { surface: 'admin', method: 'POST', path: '/admin/tenants.create' },
+      async (trace) => {
+        trace.code = 'tenant-conflict'
+        return 409
+      },
+      outcome => outcome,
+    )
+
+    expect(await answered()).toBe(409)
+    const lines = spy.rendered()
+    // 409 是 4xx，记 warn
+    expect(spy.messages[1]?.type).toBe('warn')
+    expect(lines[1]).toContain('status=409 code=tenant-conflict')
+  })
+
   it('状态决定严重级：5xx 记 error，4xx 记 warn', async () => {
     const ctx = new Context()
     const spy = spyingLogger(ctx)

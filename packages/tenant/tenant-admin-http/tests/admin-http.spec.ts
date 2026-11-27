@@ -45,6 +45,8 @@ interface Assembly {
   readonly root: string
   /** System skill tier directory the assembly serves. */
   readonly skills: string
+  /** Rendered access-log lines, in order. */
+  logs(): string[]
   dispose(): Promise<void>
 }
 
@@ -57,6 +59,15 @@ async function boot(config: {
 } = {}): Promise<Assembly> {
   const root = await mkdtemp(join(tmpdir(), 'dsh-admin-http-'))
   const ctx = new Context()
+  // 收下访问日志行：表面在观察器里自己记 request.start / request.end，测试要验证失败码确实进了结束行。
+  const logs: string[] = []
+  for (const level of ['info', 'warn', 'error'] as const) {
+    ctx.logger[level] = ((format: unknown, ...param: unknown[]): void => {
+      let rendered = String(format)
+      for (const value of param) rendered = rendered.replace(/%[sd]/, String(value))
+      logs.push(rendered)
+    }) as typeof ctx.logger[typeof level]
+  }
   await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 })
   await ctx.plugin(TenantRegistry)
   await ctx.plugin(JwtTenantAuthenticator, { issuer: ISSUER, secret: SECRET })
@@ -76,6 +87,7 @@ async function boot(config: {
     base: `http://127.0.0.1:${String(ctx.webServer.port)}`,
     root,
     skills: join(root, 'system', 'skills'),
+    logs: () => logs,
     dispose: async () => { await ctx.fiber.dispose() },
   }
 }
@@ -144,6 +156,8 @@ describe('TenantAdminHttp', () => {
     const result = await call(stack, 'tenants.list', {})
     expect(result.status).toBe(401)
     expect(result.body.error?.code).toBe('MISSING_CREDENTIAL')
+    // 失败码进结束行：状态码只说 401，排查要的是这个码
+    expect(stack.logs().at(-1)).toContain('status=401 code=MISSING_CREDENTIAL')
   })
 
   it('refuses a token without the administrative scope', async () => {
@@ -152,6 +166,7 @@ describe('TenantAdminHttp', () => {
     const result = await call(stack, 'tenants.list', {}, token)
     expect(result.status).toBe(403)
     expect(result.body.error).toMatchObject({ code: 'tenant-forbidden', details: { scope: ADMIN_SCOPE } })
+    expect(stack.logs().at(-1)).toContain('status=403 code=tenant-forbidden')
   })
 
   it('admits a platform token that names no tenant', async () => {

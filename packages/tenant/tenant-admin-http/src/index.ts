@@ -25,6 +25,7 @@ import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import {
   DEFAULT_TENANT_ADMIN_SCOPE, observeRequest, requireScope, REQUEST_ID_HEADER, runWithScopes, TenantError,
 } from '@deepseek-ai/dsh-tenant'
+import type { RequestTrace } from '@deepseek-ai/dsh-tenant'
 import { TenantAdminError } from '@deepseek-ai/dsh-tenant-admin'
 import { TenantAuthError } from '@deepseek-ai/dsh-tenant-auth'
 import { SkillInstallError, type SkillInstallErrorCode } from '@deepseek-ai/dsh-skill-install'
@@ -214,7 +215,7 @@ export class TenantAdminHttp extends Service {
       },
       async (trace) => {
         res.setHeader(REQUEST_ID_HEADER, trace.id)
-        await this.answer(req, res)
+        await this.answer(req, res, trace)
       },
       () => res.statusCode,
     )
@@ -228,7 +229,7 @@ export class TenantAdminHttp extends Service {
    * @param req - the incoming request.
    * @param res - the response this handler owns.
    */
-  private async answer(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  private async answer(req: IncomingMessage, res: ServerResponse, trace: RequestTrace): Promise<void> {
     try {
       const method = methodOf(new URL(req.url ?? '/', 'http://dsh.internal').pathname)
       const operation = OPERATIONS[method]
@@ -249,7 +250,7 @@ export class TenantAdminHttp extends Service {
       })
       respond(res, 200, { ok: true, value })
     } catch (error: unknown) {
-      this.respondError(res, error)
+      this.respondError(res, error, trace)
     }
   }
 
@@ -262,14 +263,22 @@ export class TenantAdminHttp extends Service {
     return method.startsWith('skills.') ? this.config.maxUploadBodyBytes : this.config.maxRequestBodyBytes
   }
 
-  /** Map one failure onto the surface's status + code vocabulary. */
-  private respondError(res: ServerResponse, error: unknown): void {
+  /**
+   * Map one failure onto the surface's status + code vocabulary, recording that code on the request trace
+   * so the access log's settle line names the reason rather than only the status.
+   * @param res - the response this handler owns.
+   * @param error - the failure to map.
+   * @param trace - this request's correlation id and failure code.
+   */
+  private respondError(res: ServerResponse, error: unknown, trace: RequestTrace): void {
     if (error instanceof TenantAuthError) {
+      trace.code = error.code
       fail(res, 401, { code: error.code, message: error.message }, { 'www-authenticate': 'Bearer' })
       return
     }
     if (error instanceof TenantError) {
       if (error.code === 'MISSING_SCOPE') {
+        trace.code = 'tenant-forbidden'
         fail(res, 403, {
           code: 'tenant-forbidden',
           message: error.message,
@@ -278,22 +287,26 @@ export class TenantAdminHttp extends Service {
         return
       }
       if (error.code === 'TENANT_UNKNOWN') {
+        trace.code = 'tenant-not-found'
         fail(res, 404, { code: 'tenant-not-found', message: error.message })
         return
       }
       if (error.code === 'DUPLICATE_TENANT') {
+        trace.code = 'tenant-conflict'
         fail(res, 409, { code: 'tenant-conflict', message: error.message })
         return
       }
       // A management method must never need an ambient tenant or subject: this
       // surface proves a scope, not a tenant, so such a failure is a defect in
       // the method and stays a 500 rather than being mapped to a client error.
+      trace.code = error.code
       this.ctx.logger.warn(error)
       fail(res, 500, { code: 'internal', message: error.message })
       return
     }
     if (error instanceof TenantAdminError) {
       const invalid = error.code === 'invalid-input'
+      trace.code = invalid ? 'tenant-invalid' : 'tenant-provision-failed'
       fail(res, invalid ? 400 : 500, {
         code: invalid ? 'tenant-invalid' : 'tenant-provision-failed',
         message: error.message,
@@ -301,6 +314,7 @@ export class TenantAdminHttp extends Service {
       return
     }
     if (error instanceof SkillInstallError) {
+      trace.code = error.code
       fail(res, SKILL_ERROR_STATUS[error.code], {
         code: error.code,
         message: error.message,
@@ -309,6 +323,7 @@ export class TenantAdminHttp extends Service {
       return
     }
     if (error instanceof ZodError) {
+      trace.code = 'bad-request'
       fail(res, 400, {
         code: 'bad-request',
         message: 'request payload is invalid',

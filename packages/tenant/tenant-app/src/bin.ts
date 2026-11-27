@@ -51,6 +51,17 @@ async function main(): Promise<void> {
     })
   }
   for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, shutdown)
+
+  // 进程级的致命失败：Node 默认直接终止（未捕获异常打堆栈、未处理拒绝按 Node 15 起的默认也终止），
+  // 而那条输出不进日志流，运维查不到任何一个字段。这里先记一条带 error 级别的日志再终止，语义仍是
+  // 「致命」——装了监听器只会让 Node 不再自己终止，所以下面显式 exit(1)。
+  const fatal = (what: string) => (error: unknown): void => {
+    const described = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+    app.ctx.logger.error('process fatal: %s error=%s', what, described.replace(/[\r\n]+/gu, ' '))
+    process.exit(1)
+  }
+  process.on('uncaughtException', fatal('uncaught-exception'))
+  process.on('unhandledRejection', fatal('unhandled-rejection'))
 }
 
 /** 日志里回显的监听地址。 */

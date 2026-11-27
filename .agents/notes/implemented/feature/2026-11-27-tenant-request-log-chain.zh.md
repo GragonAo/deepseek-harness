@@ -18,7 +18,11 @@ Status: implemented
 
 **一个共享的入口观察器，与传输方式无关。** `observeRequest` 采纳或新发 id，进入它的作用域，记两条访问日志——`request.start`，以及带状态与耗时的 `request.end`。它不拥有响应，所以 `statusOf` 负责取出入口实际写出的状态：`observeFetchRequest` 为两个 Fetch 入口（`/api`、`/files`）读 `Response.status` 并把 id 盖到响应的 `x-request-id` 头上，而 `/admin` 直接调用 `observeRequest` 并交上 `res.statusCode`，在任何 `writeHead` 之前设好这个头。状态被预置映射为严重级——5xx 记 `error`、4xx 记 `warn`、其余记 `info`——接收侧因此不需要配置就能告警。
 
-**身份由入口报出，因为只有它知道。** 观察器不可能知道调用方是谁；入口在鉴权与成员解析之后知道，于是它把 `tenant` 与 `user` 写进递给它的 `RequestTrace`。在凭据阶段就被拒的请求因此带着 id 而没有身份，这正是实际发生的事。
+**身份由入口报出，因为只有它知道；失败码也是。** 观察器不可能知道调用方是谁；入口在鉴权与成员解析之后知道，于是它把 `tenant` 与 `user` 写进递给它的 `RequestTrace`。在凭据阶段就被拒的请求因此带着 id 而没有身份，这正是实际发生的事。入口还写 `code`：状态码说的是哪一类失败，这个码说的是具体哪一个——`NOT_A_MEMBER` 与 `TENANT_DISABLED` 都是 403 却要求相反的处置，`TOKEN_EXPIRED` 与 `INVALID_TOKEN` 都是 401。该字段追加在同一条结束行上，所以一次 `grep <req id>` 就把状态、原因、身份与耗时一起拿到。
+
+**失败的回合记在运维真正读的那条流上。** `agent/error` 原本只走遥测这条接缝，而遥测默认关着，于是一次模型或工具失败在进程输出里完全没有痕迹。租户服务挂上 `src/agent-errors.ts`，每回失败记一行 `agent error: session=… turn=… step=… error=…`，级别 `error`。会话日志仍然记这个事件以供重放；这一行是面向运维的那条，换行折成空格，因此多行消息打断不了 `key=value` 的解析。
+
+**致命失败在退出之前留下一行带字段的日志。** `uncaughtException` 与 `unhandledRejection` 在此之前只有 Node 自己的堆栈打到标准错误，落在日志流之外。`bin.ts` 现在先记 `process fatal: <kind> error=<message>` 再 `exit(1)`：装上监听器 Node 就不再自己终止，所以显式退出既保持了「致命」的语义，又多了那行可追踪的记录。
 
 **进程必须有个落地处，于是租户服务挂一个。** `TenantLogExporter` 继承随包携带（vendored）的控制台导出器，是唯一往标准输出写日志的东西；它作为静态块挂载，由 `log.console` 控制、默认开启——一个只记录不导出的部署会让每一处埋点都失去意义。它做两件基类不做的事：放行全部严重级；给还没说过那几个字段的行追加 `[req=… tenant=… user=…]`——容器、Postgres、MCP 与文件面的日志正是靠这一条接进同一条链路，而它们一行都不用改。
 
@@ -46,4 +50,4 @@ Status: implemented
 
 **推迟了：** 这个 id 是日志相关性令牌，不是 span。不开启任何 OTel span，也不会把 id 转发给 agent 自己发起的出站 HTTP，所以没有任何东西把租户宿主缝进跨服务的分布式追踪里；同样没有持久的请求日志（相对于标准输出而言），留存方案就是标准输出加采集端。
 
-**证据：** `pnpm exec vitest run packages/tenant` → 45 个文件 / 632 条测试通过，含观察器自己的 `request-trace.spec.ts`、导出器的 `log-exporter.spec.ts`、遥测身份补全的 `telemetry-identity.spec.ts`，以及逐载体对 `x-request-id` 与两条访问日志的断言。四个载体项目与 `packages/tenant/tenant-app` 的 `pnpm exec tsc -b` 退出码 0。组装后的租户服务实跑时，一次被拒的管理调用打印出 `request.start req=<id> …` 然后是 `[W] … request.end req=<id> … status=401 durationMs=2`——两行同一个 id，严重级正是状态换来的那一档。
+**证据：** `pnpm exec vitest run packages/tenant` → 46 个文件 / 636 条测试通过，含观察器自己的 `request-trace.spec.ts`、导出器的 `log-exporter.spec.ts`、遥测身份补全的 `telemetry-identity.spec.ts`，以及逐载体对 `x-request-id` 与两条访问日志的断言。四个载体项目与 `packages/tenant/tenant-app` 的 `pnpm exec tsc -b` 退出码 0。组装后的租户服务实跑时，一次被拒的管理调用打印出 `request.start req=<id> …` 然后是 `[W] … request.end req=<id> … status=401 durationMs=2`——两行同一个 id，严重级正是状态换来的那一档。

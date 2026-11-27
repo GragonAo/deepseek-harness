@@ -28,6 +28,7 @@ import type { SpineRow } from './spine.ts'
 import { TenantMcpCallMeta } from './mcp-meta.ts'
 import { TenantLogExporter } from './log-exporter.ts'
 import * as TelemetryIdentity from './telemetry-identity.ts'
+import * as AgentErrors from './agent-errors.ts'
 import { seedSystemServers } from './mcp-external.ts'
 import type { McpServerConfig, TenantApp, TenantAppConfig } from './types.ts'
 
@@ -53,6 +54,12 @@ export async function createTenantApp(config: TenantAppConfig): Promise<TenantAp
   mounted.push({
     what: telemetryIdentityWhat,
     fiber: await mountLabeled(telemetryIdentityWhat, async () => ctx.plugin(TelemetryIdentity)),
+  })
+  // 智能体失败的日志同样挂在组合行之后：`agent/error` 由 agent-loop 发出，那一行先挂上才有事件。
+  const agentErrorsWhat = '组合行 agent-errors（智能体失败的日志）'
+  mounted.push({
+    what: agentErrorsWhat,
+    fiber: await mountLabeled(agentErrorsWhat, async () => ctx.plugin(AgentErrors)),
   })
   const external = config.mcp?.external
   if (external?.enabled === true) {

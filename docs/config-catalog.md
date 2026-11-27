@@ -3330,7 +3330,7 @@ export interface Config {
 }
 ```
 
-Source: [`packages/tenant/tenant-admin-http/src/index.ts:76`](../packages/tenant/tenant-admin-http/src/index.ts)
+Source: [`packages/tenant/tenant-admin-http/src/index.ts:77`](../packages/tenant/tenant-admin-http/src/index.ts)
 
 <a id="deepseek-aidsh-tenant-admin-postgres"></a>
 

@@ -88,6 +88,14 @@ export interface RequestTrace {
   tenant?: string
   /** 凭据证明的主体；鉴权失败时缺省。 */
   user?: string
+  /**
+   * 这次请求失败时的机器可读失败码，由入口在映射应答时填写。
+   *
+   * 状态码只说「失败在哪个大类」，排查要的是这个码：同样是 403，`NOT_A_MEMBER` 是请求打到了别人的
+   * 租户，`TENANT_DISABLED` 是租户已停用，`MISSING_SCOPE` 是令牌少了作用域。写进同一条结束行，
+   * 因此一次 `grep <req id>` 就把原因和上下文一起拿到，不必再按时间戳去对应用日志。
+   */
+  code?: string
 }
 
 /** 观察器记访问日志所需要的入站事实，与传输方式无关。 */
@@ -198,9 +206,9 @@ function startLine(observation: RequestObservation, id: RequestId): string {
 }
 
 /**
- * 结束行的字段：`req` 在最前，身份紧随其后，最后是状态。
+ * 结束行的字段：`req` 在最前，身份紧随其后，然后是状态，失败请求最后带上失败码。
  * @param observation - 入站事实。
- * @param trace - 本次请求的身份，租户与主体可能已在处理过程中填上。
+ * @param trace - 本次请求的身份与失败码，两者都可能已在处理过程中填上。
  * @param status - 实际写出的状态码，或 `failed`（处理抛出）。
  * @returns 一行 `key=value` 形式的字段串。
  */
@@ -209,7 +217,8 @@ function settleLine(observation: RequestObservation, trace: RequestTrace, status
     trace.tenant === undefined ? '' : ` tenant=${trace.tenant}`,
     trace.user === undefined ? '' : ` user=${trace.user}`,
   ].join('')
-  return `request.end req=${trace.id}${identity} surface=${observation.surface} method=${observation.method} path=${observation.path} status=${status}`
+  const code = trace.code === undefined ? '' : ` code=${trace.code}`
+  return `request.end req=${trace.id}${identity} surface=${observation.surface} method=${observation.method} path=${observation.path} status=${status}${code}`
 }
 
 /**

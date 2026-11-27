@@ -179,9 +179,14 @@ export class TenantFsHttp extends Service {
       return await this.serve(request, roots)
     } catch (error: unknown) {
       if (error instanceof TenantAuthError) {
+        trace.code = error.code
         return jsonError(401, error.code, error.message, { 'www-authenticate': 'Bearer' })
       }
-      if (error instanceof TenantError) return jsonError(403, error.code, error.message)
+      if (error instanceof TenantError) {
+        trace.code = error.code
+        return jsonError(403, error.code, error.message)
+      }
+      trace.code = 'internal'
       this.ctx.logger.warn(error instanceof Error ? error : new Error(String(error)))
       return jsonError(500, 'internal', error instanceof Error ? error.message : String(error))
     }

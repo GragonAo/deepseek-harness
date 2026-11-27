@@ -1016,8 +1016,8 @@ describe('AgentHttp request trace', () => {
       expect(response.headers.get('x-request-id')).toBe('denied-1')
 
       expect(lines()).toHaveLength(2)
-      // 拒绝发生在解析出身份之前，所以结束行没有 tenant/user，但仍然报得出这次请求
-      expect(lines()[1]).toContain('request.end req=denied-1 surface=api method=POST path=/api/session.list status=401')
+      // 拒绝发生在解析出身份之前，所以结束行没有 tenant/user，但仍然报得出这次请求以及失败码
+      expect(lines()[1]).toContain('request.end req=denied-1 surface=api method=POST path=/api/session.list status=401 code=INVALID_TOKEN')
       expect(lines()[1]).not.toContain('tenant=')
       expect(lines()[1]).not.toContain('user=')
     } finally {

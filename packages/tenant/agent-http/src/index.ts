@@ -206,12 +206,15 @@ export class AgentHttp extends Service {
           runWithTenant(tenant, () => runWithUser(subject, () => this.delegate(request, tenant, subject)))))
     } catch (error: unknown) {
       if (error instanceof TenantAuthError) {
+        trace.code = error.code
         return jsonError(401, error.code, error.message, { 'www-authenticate': 'Bearer' })
       }
       if (error instanceof TenantError) {
+        trace.code = error.code
         return jsonError(403, error.code, error.message)
       }
       const message = error instanceof Error ? error.message : String(error)
+      trace.code = 'INTERNAL'
       this.ctx.logger.warn(error instanceof Error ? error : new Error(message))
       return jsonError(500, 'INTERNAL', message)
     }

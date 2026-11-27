@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write .agents/notes/implemented/feature/2026-11-27-tenant-request-log-chain.md
-2026-11-27-tenant-request-log-chain.md: 656f0b95b0111d36fc400b5ac0b03f0f302fa31a
-2026-11-27-tenant-request-log-chain.zh.md: d1fc0e6461b8660b66d8ec7ff0582f171cfc7f4e
+2026-11-27-tenant-request-log-chain.md: 239335b89a1ab9bec3075367a75a37a12c45f3c8
+2026-11-27-tenant-request-log-chain.zh.md: 0427e44249e34fe11a68203bbc46d793296bf5ac
