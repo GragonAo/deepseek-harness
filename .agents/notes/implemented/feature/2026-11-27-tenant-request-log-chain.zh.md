@@ -22,6 +22,8 @@ Status: implemented
 
 **失败的回合记在运维真正读的那条流上。** `agent/error` 原本只走遥测这条接缝，而遥测默认关着，于是一次模型或工具失败在进程输出里完全没有痕迹。租户服务挂上 `src/agent-errors.ts`，每回失败记一行 `agent error: session=… turn=… step=… error=…`，级别 `error`。会话日志仍然记这个事件以供重放；这一行是面向运维的那条，换行折成空格，因此多行消息打断不了 `key=value` 的解析。
 
+**业务失败记在产生信封的地方。** 一元方法把失败装在 200 信封里返回，于是状态码与访问日志都报成功——这是传输层观察器唯一看不见的那类失败。`toFetchHandler` 接受一个可选的 logger，每产生一个失败答案就写一行 `rpc failure: method=… code=… message=…`；租户载体把 `ctx.logger` 交进去，导出器再补 `req`/`tenant`/`user`，这行因此和访问日志落在同一次 `grep <req id>` 里。载体自己寻址的方法（`SESSION_ADDRESSED_METHODS`，它们的 `session-not-found` 根本到不了网关）由载体记同样的一行。这个参数是可选的，其余二十来个 `toFetchHandler` 调用点行为不变。
+
 **致命失败在退出之前留下一行带字段的日志。** `uncaughtException` 与 `unhandledRejection` 在此之前只有 Node 自己的堆栈打到标准错误，落在日志流之外。`bin.ts` 现在先记 `process fatal: <kind> error=<message>` 再 `exit(1)`：装上监听器 Node 就不再自己终止，所以显式退出既保持了「致命」的语义，又多了那行可追踪的记录。
 
 **进程必须有个落地处，于是租户服务挂一个。** `TenantLogExporter` 继承随包携带（vendored）的控制台导出器，是唯一往标准输出写日志的东西；它作为静态块挂载，由 `log.console` 控制、默认开启——一个只记录不导出的部署会让每一处埋点都失去意义。它做两件基类不做的事：放行全部严重级；给还没说过那几个字段的行追加 `[req=… tenant=… user=…]`——容器、Postgres、MCP 与文件面的日志正是靠这一条接进同一条链路，而它们一行都不用改。

@@ -8,6 +8,7 @@
 
 import { randomUUID } from 'node:crypto'
 import type { z } from 'zod'
+import type { LoggerService } from '@deepseek-ai/cordis'
 import type { ApiProxy, MuxFrame, HostFrame } from '../api/index.ts'
 import { sessionLogQuerySchema } from '../api/downloads.schema.ts'
 import type { RequestPayload, ResponseValue, RpcMethodMap } from '../api/rpc-map.ts'
@@ -196,7 +197,7 @@ function fullResponse(narrow: RpcResponse<unknown>): Response {
 // K appears once in the signature but ties the UNARY_ROUTES[K] row lookup to its own
 // schema/invoke pairing; a union parameter degrades the row to an uninvokable intersection.
 async function handleUnary<K extends keyof RpcMethodMap>(
-  api: ApiProxy, method: K, message: ClientRequest, signal: AbortSignal,
+  api: ApiProxy, method: K, message: ClientRequest, signal: AbortSignal, logger?: LoggerService,
 ): Promise<Response> {
   const route = UNARY_ROUTES[method]
   const payload = route.schema.safeParse(message.payload)
@@ -204,7 +205,15 @@ async function handleUnary<K extends keyof RpcMethodMap>(
     return errorResponse(message.rpcId, { code: 'bad-request', message: `invalid payload for ${method}`, details: { issues: payload.error.issues } })
   }
   try {
-    return fullResponse(await route.invoke(api, { rpcId: message.rpcId, payload: payload.data }, signal))
+    const answered = await route.invoke(api, { rpcId: message.rpcId, payload: payload.data }, signal)
+    // 业务失败装在 200 信封里回给客户端，状态码与访问日志都看不出它发生过。在产生答案的地方记一行：
+    // 先拼成单个字符串再交给 logger——导出器拿到的是原文而不是待填的格式串，接收侧按 key=value
+    // 取值才不会看到 %s。日志导出器会给它补上本次请求的 req/tenant/user。
+    if (!answered.result.ok && logger !== undefined) {
+      const { code, message: reason } = answered.result.error
+      logger.warn('%s', `rpc failure: method=${method} code=${code} message=${reason.replace(/[\r\n]+/gu, ' ')}`)
+    }
+    return fullResponse(answered)
   } catch (error: unknown) {
     // The impl never throws business errors; reaching here means the implementation itself crashed — 500, carrier layer.
     return new Response(`handler failure: ${String(error)}`, { status: 500 })
@@ -281,9 +290,12 @@ function sseResponse(frames: AsyncIterable<RpcRequest<MuxFrame | HostFrame>>): R
 /**
  * Wraps an ApiProxy into a pure fetch function (isomorphic point: feed the returned fetch straight to InProcessApiClient).
  * @param api - the host-side ApiProxy implementation.
+ * @param logger - optional sink for business failures. A unary method reports failure inside a 200 envelope
+ *   (`result.ok: false`), which no transport-level observer can see; given a logger, one `rpc failure` line is
+ *   written per such answer, naming the method and the error code. Omit it where the caller keeps its own record.
  * @returns an object holding `fetch(Request)`; paths outside /api/ return 404.
  */
-export function toFetchHandler(api: ApiProxy): { fetch: typeof fetch } {
+export function toFetchHandler(api: ApiProxy, logger?: LoggerService): { fetch: typeof fetch } {
   return {
     // Signature matches global fetch: the isomorphic point hands this function to InProcessApiClient as its transport aspect,
     // Clients call in (url, init) form — normalize to Request before handling.
@@ -357,7 +369,7 @@ export function toFetchHandler(api: ApiProxy): { fetch: typeof fetch } {
       if (message.method !== method) {
         return errorResponse(message.rpcId, { code: 'bad-request', message: `method "${message.method}" does not match path "${method}"`, details: { issues: [] } })
       }
-      return handleUnary(api, method, message, req.signal)
+      return handleUnary(api, method, message, req.signal, logger)
     },
   }
 }

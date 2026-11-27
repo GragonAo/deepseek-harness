@@ -202,6 +202,9 @@ function addressedRequest(method: string, token: string, sessionId: string): Req
 describe('AgentHttp session ownership', () => {
   it('answers a live session another tenant owns with session-not-found', async () => {
     const { ctx } = await boot()
+    // 这个 describe 里没有共用的日志捕获助手，就地装一个导出器收下全部级别
+    const captured: string[] = []
+    ctx.logger.exporter({ levels: { default: 3 }, export: (message) => { captured.push(message.args.join(' ')) } })
     const foreign = createScopedSession(ctx, 'globex', 'user-1')
     const body = await (await ctx.agentHttp.fetch(addressedRequest('session.prompt', await issueToken('acme'), foreign))).json() as {
       result: { ok: boolean; error?: { code: string; details: { sessionId: string } } }
@@ -209,6 +212,8 @@ describe('AgentHttp session ownership', () => {
     expect(body.result.ok).toBe(false)
     expect(body.result.error?.code).toBe('session-not-found')
     expect(body.result.error?.details.sessionId).toBe(foreign)
+    // 业务失败装在 200 信封里，访问日志只报得出 status=200；原因由网关记的那一行承担
+    expect(captured.some(line => line.includes('rpc failure: method=session.prompt code=session-not-found'))).toBe(true)
   })
 
   it('leaves the owning tenant its own live session', async () => {

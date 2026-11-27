@@ -46,6 +46,8 @@ dsh-tenant --config /etc/dsh/tenant.config.yaml
 
 失败还带第三个字段 `code=`：状态码只说失败在哪个大类，排查要的是具体码。同样是 403，`NOT_A_MEMBER` 是请求打到了别人的租户而 `TENANT_DISABLED` 是租户已停用；同样是 401，`TOKEN_EXPIRED` 与 `INVALID_TOKEN` 是两个完全不同的处置方向；500 则区分 `INTERNAL`（处理里抛了）与失败码本身。入口在把失败映射成应答时把它填进这次请求的 trace，所以一次 `grep <req id>` 同时拿到状态、原因、身份与耗时，不必再按时间戳去对应用日志。
 
+业务层的失败是另一回事：`session.prompt`、`session.history` 这类 RPC 把失败装在 **200 信封**里返回（`result.ok: false`），状态码与访问日志都报成成功。它由两处记录、格式一致：网关在产生答案处记（`toFetchHandler(api, logger)`，见 `@deepseek-ai/dsh-host-apiproxy` 的 README），而载体自己寻址的方法（`SESSION_ADDRESSED_METHODS` 里的 `session-not-found`）由本载体记。两者都是 `rpc failure: method=… code=… message=…`，都会被导出器补上 `req`/`tenant`/`user`，所以它和访问日志是同一次 `grep` 命中的两行。
+
 `src/log-exporter.ts` 的 `TenantLogExporter` 是进程里唯一往标准输出写日志的东西，缺了它所有 `ctx.logger` 调用只落在内存环形缓冲里，等于埋点作废，所以默认挂（`log.console: false` 才不挂）。它在基类之上做两件事。一是放行全部严重级：cordis 的过滤器按「配置数字小于本条级别就丢弃」工作，而它的数字是 `error=0`/`info=1`/`warn=2`/`debug=3`，默认值 `1` 会把 `warn` 静默丢掉，一次 401 的访问日志正好是 `warn`。二是在行尾补上 `[req=… tenant=… user=…]`：容器沙箱、Postgres 持久化、MCP、文件面的既有日志因此一起接上同一条链路，那些 provider 一行都不用改。补的时候只补这一行还没说过的字段——访问日志自己已经写了 `req=`/`tenant=`/`user=`，不重复。
 
 挂载了遥测后端时，`src/telemetry-identity.ts` 还在 `session-telemetry/record` 这条 waterfall 上给记录补 `tenant.id`、`user.id`、`request.id`，于是会话事件的 OTLP 导出可以按租户、按请求关联。`request.id` 是「把这条记录交出去的那次请求」：实时捕获时就是跑这一轮的那次请求，反馈触发的补发时则是记录反馈的那次请求；一轮对话活过发起它的那次 HTTP 请求时，那条记录只带租户与主体，不带请求——没有就不编。这里补的身份摆在更外层（更早挂上）的脱敏规则面前，它们照样能删掉或改写。

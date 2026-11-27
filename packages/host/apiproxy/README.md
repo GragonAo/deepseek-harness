@@ -72,6 +72,8 @@ The `settings.*`, `credentials.*`, and `llm.*` domains are the configuration-pag
 
 `AbstractApiClient` holds every protocol invariant — rpcId minting, envelope wrap/unwrap, zod parsing, SSE frame decoding, unary timeout, microtask-batched envelope observation (`subscribeEnvelopes`) — while platform subclasses supply only the `doFetch` transport aspect. `InProcessApiClient` over `toFetchHandler(api)` remains the isomorphic point for callers and carrier tests that need the full wire serialization/validation path without a network. Product `dsh --profile headless` is a direct core entry point and does not mount this package.
 
+A unary method reports failure inside a 200 envelope (`result.ok: false`), so no transport-level observer can see it: the HTTP status is 200 and a caller's access log records success. `toFetchHandler(api, logger)` closes that gap for a carrier that has a logger to give — it writes one `rpc failure: method=… code=… message=…` line per failed answer, and the tenant face's exporter appends `req`/`tenant`/`user` to it, so the line joins the same `grep <req id>` as the access log. Carriers that keep their own record omit the argument and lose nothing else.
+
 ## Model Experience
 
 None, as the package defines the client↔host wire contract and carriers; nothing here reaches a model request.

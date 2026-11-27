@@ -238,10 +238,13 @@ export class AgentHttp extends Service {
     if (request.method === 'POST' && SESSION_ADDRESSED_METHODS.has(channelMethod)) {
       const addressed = await addressedSession(request)
       if (addressed !== undefined && !await this.recorded(addressed.sessionId, tenant.id, user)) {
+        // 这条失败信封是本载体自己产生的，不经过网关，所以在这里记同样的那一行。
+        this.ctx.logger.warn('%s', `rpc failure: method=${channelMethod} code=session-not-found message=${addressed.sessionId} is not a session this caller owns`)
         return sessionNotFound(addressed.rpcId, addressed.sessionId)
       }
     }
-    const response = await toFetchHandler(this.ctx.apiProxy).fetch(request)
+    // 业务失败装在 200 信封里返回，访问日志看不出来；把 logger 交给网关，它在产生答案处记一行。
+    const response = await toFetchHandler(this.ctx.apiProxy, this.ctx.logger).fetch(request)
     const scopesStream = pathname === '/api/events.mux' || pathname === '/api/events.host'
     if (request.method === 'GET' && scopesStream && response.body !== null) {
       return new Response(
