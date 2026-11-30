@@ -275,6 +275,52 @@ export abstract class SessionPersistence extends Service {
    * @returns one header and opaque revision per materialized session without loading full logs.
    */
   abstract listSnapshots(signal?: AbortSignal): Promise<SessionPersistenceSnapshot[]>
+
+  /**
+   * List the ambient user's conversations from the backend's own index, newest first.
+   *
+   * This is the bounded listing a sidebar wants: the row carries the facts a list needs to render and
+   * order (`started`, `lastPromptAt`, `updatedAt`), so a caller pays one indexed read instead of one
+   * log walk per session. It exists beside {@link list} rather than replacing it because those facts
+   * are not all on `SessionHeader`, and a backend that keeps no index cannot answer it at all.
+   *
+   * The default returns `undefined` — "this backend has no index" — and every caller must fall back
+   * to {@link list} plus per-row projection reads. Backends with an index override it.
+   * @param options - the page bound and whether delegated (subagent) runs are included.
+   * @param signal - optional cancellation for the index read.
+   * @returns newest-first rows, or `undefined` when this backend keeps no index.
+   */
+  async listIndexPage(options: SessionListPageOptions, signal?: AbortSignal): Promise<SessionListPageRow[] | undefined> {
+    signal?.throwIfAborted()
+    void options
+    return undefined
+  }
+}
+
+/** Bound and scope for {@link SessionPersistence.listIndexPage}. */
+export interface SessionListPageOptions {
+  /** Maximum rows to return; the backend applies it in its own query. */
+  limit: number
+  /** Include delegated runs (`parentSession` set) rather than only conversations the user opened. */
+  includeDelegated: boolean
+}
+
+/**
+ * One conversation row as a backend's index can render it.
+ *
+ * `started` is the durable answer to "has a turn ever begun here" — what a client calls blankness.
+ * `updatedAt` is the ordering key (`max(createdAt, lastPromptAt)`), precomputed by the index so no
+ * caller has to re-derive it.
+ */
+export interface SessionListPageRow {
+  readonly id: SessionId
+  readonly createdAt: number
+  readonly updatedAt: number
+  readonly started: boolean
+  readonly lastPromptAt?: number
+  readonly cwd?: string
+  readonly parentSession?: SessionId
+  readonly origin?: 'subagent'
 }
 
 export default SessionPersistence

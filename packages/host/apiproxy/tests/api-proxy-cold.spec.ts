@@ -130,6 +130,34 @@ describe('sessions.list cold merge', () => {
     ]))
   })
 
+  it('uses the backend index page when it has one, instead of walking the meta list', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(UserQuestionService)
+    const readFrom = vi.fn(async () => { throw new Error('the index path must not read logs') })
+    const list = vi.fn(async () => { throw new Error('the index path must not walk session_meta') })
+    const listIndexPage = vi.fn(async () => [
+      // 索引行自带 started/updatedAt：`started: false` 表示还没开始对话，因此不需要空会话探针。
+      { id: sid('idx-old'), createdAt: 100, updatedAt: 900, started: true, cwd: '/proj' },
+      { id: sid('idx-blank'), createdAt: 200, updatedAt: 200, started: false },
+    ])
+    ctx.provide('sessionPersistence', { isDeleted: () => false, list, readFrom, listIndexPage } as never)
+    ctx.provide('sessionProjectionCache', { cachedSnapshot: () => Promise.resolve(undefined) } as never)
+    const api = createApiProxy(ctx, { defaultModelSelection: () => ({ provider: 'p', model: 'm' }), cwd: '/tmp' })
+
+    const response = await api.sessions.list(request({}))
+    expect(response.result.ok).toBe(true)
+    if (!response.result.ok) throw new Error('unreachable')
+    // 新到旧由索引的 updated_at 给出，blank 由 started 给出，两者都不再依赖逐行读取。
+    expect(response.result.value.items.map(item => [item.sessionId, item.blank])).toEqual([
+      ['idx-old', false],
+      ['idx-blank', true],
+    ])
+    expect(listIndexPage).toHaveBeenCalledOnce()
+    expect(list).not.toHaveBeenCalled()
+    expect(readFrom).not.toHaveBeenCalled()
+  })
+
   it('caps the answer before enriching, so a large case costs the limit, not the case', async () => {
     const ctx = new Context()
     await ctx.plugin(SessionStore)

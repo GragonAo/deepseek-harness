@@ -17,7 +17,7 @@
  */
 
 import type { SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
-import type { PersistenceBackend, SessionIndexStats, SessionPersistenceRevision, SessionPersistenceSnapshot, StoredPrefix, StoredSuffix } from '@deepseek-ai/dsh-session-persistence'
+import type { PersistenceBackend, SessionIndexStats, SessionListPageOptions, SessionListPageRow, SessionPersistenceRevision, SessionPersistenceSnapshot, StoredPrefix, StoredSuffix } from '@deepseek-ai/dsh-session-persistence'
 import { currentTenant, currentUser, requireTenant, requireUser, TenantId, tenantPartitionName } from '@deepseek-ai/dsh-tenant'
 import type { UserId } from '@deepseek-ai/dsh-tenant'
 import type { SqlExecutor } from './executor.ts'
@@ -128,6 +128,47 @@ export class PostgresSessionStore implements PersistenceBackend<never> {
       [user],
     )
     return rows.map(headerFromRow)
+  }
+
+  /**
+   * List the ambient user's conversations straight from `session_index`.
+   *
+   * The index already carries the three facts a session list needs — `started` (blankness),
+   * `last_prompt_at` and the derived `updated_at` ordering key — and it is maintained in the same
+   * transaction as the events that advance them, so answering from it is both cheaper than walking
+   * `session_meta` per row and no less current. Ordering, the delegated-run filter, and the page
+   * bound all happen in SQL: a caller never materializes a whole case to show a sidebar.
+   * @param options - the page bound and whether delegated runs are included.
+   * @param signal - aborts before the query runs.
+   * @returns newest-first rows, or `undefined` when there is no ambient (tenant, user).
+   */
+  async listIndexPage(options: SessionListPageOptions, signal?: AbortSignal): Promise<SessionListPageRow[] | undefined> {
+    signal?.throwIfAborted()
+    const tenant = currentTenant()
+    const user = currentUser()
+    if (tenant === undefined || user === undefined) return undefined
+    await this.schema.ensureIndex()
+    const rows = await this.executor.query(
+      `SELECT session_id, created_at, started, last_prompt_at, parent_session, origin, updated_at
+         FROM ${INDEX_TABLE}
+        WHERE tenant_id = $1 AND user_id = $2 ${options.includeDelegated ? '' : 'AND parent_session IS NULL'}
+        ORDER BY updated_at DESC
+        LIMIT $3`,
+      [tenant.id, user, options.limit],
+    )
+    return rows.map(row => ({
+      id: row.session_id as SessionId,
+      createdAt: Number(row.created_at),
+      updatedAt: Number(row.updated_at),
+      started: row.started === true,
+      ...row.last_prompt_at === null || row.last_prompt_at === undefined
+        ? {}
+        : { lastPromptAt: Number(row.last_prompt_at) },
+      ...row.parent_session === null || row.parent_session === undefined
+        ? {}
+        : { parentSession: row.parent_session as SessionId },
+      ...row.origin === null || row.origin === undefined ? {} : { origin: row.origin as 'subagent' },
+    }))
   }
 
   /**

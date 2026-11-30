@@ -32,6 +32,15 @@ applies two bounds:
   `createdAt` first). The cap is applied **before** cold enrichment, so a case with thousands of sessions
   costs the cap and not the case; the same limit bounds the merged answer, because attached sessions can
   exceed it too.
+- **A backend with an index answers the page itself.** `SessionPersistence.listIndexPage` returns the
+  newest-first rows from the store's own index (`started`, `lastPromptAt`, `updatedAt`, `parentSession`,
+  `origin`, `cwd`), so ordering, the delegated-run filter, the page bound, and blankness are one indexed
+  read instead of a `session_meta` walk plus a per-row existence probe. The PostgreSQL tenant store —
+  the deployment that saw the incident — implements it over `session_index`, which it already maintains
+  in the same transaction that appends the events advancing those facts. The base class returns
+  `undefined` ("no index here"), and the caller falls back to the previous path; JSONL keeps no index and
+  the seams' test doubles are unaffected. Titles still come from the projection column, bounded by the
+  page limit, because they are not an index fact.
 
 ## Alternatives considered
 
@@ -64,6 +73,8 @@ nesting was the only consumer — one that hides them again.
 `packages/host/apiproxy/tests/api-proxy-cold.spec.ts` pins both bounds: a `parentSession`/`origin:
 'subagent'` cold row is absent from the listing, and with `sessionListLimit: 2` over six cold sessions the
 answer carries the two newest while `locate()` is called exactly twice — the cut rows are never enriched.
+A third case gives the seam a `listIndexPage` double and asserts the row order and blankness come from it
+while neither `list()` nor `readFrom()` is touched, which is what makes the fast path a fast path.
 
 `packages/host/apiproxy/tests/api-proxy-workspace.spec.ts` keeps the increment frame asserting
 `parentSessionId`/`origin` on `host/session-added` while asserting the same child is absent from

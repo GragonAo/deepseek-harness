@@ -16,7 +16,8 @@ import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { assertProviderRecord, contentHasImage, createUserMessage, freezeMessage, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { errorChain } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, LlmCallConfig, LlmProviderRecord, MessageSource } from '@deepseek-ai/dsh-llm'
-import { isAppendSurfaceEvent, isJsonValue } from '@deepseek-ai/dsh-session'
+import { isAppendSurfaceEvent, isJsonValue, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import type { SessionListPageRow } from '@deepseek-ai/dsh-session-persistence'
 import type { JsonValue, Session, SessionEvent, SessionEventMap, SessionHeader, SessionId, UserMessage } from '@deepseek-ai/dsh-session'
 import type { SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
 import { SessionQueryError, type SessionSearchCursor } from '@deepseek-ai/dsh-session-query'
@@ -2094,6 +2095,37 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         ...projections === undefined ? {} : { projections },
       }
     }
+    /**
+     * One row from the backend's own index, which already carries everything but the title.
+     *
+     * `started` answers blankness without the per-row log probe, and `updatedAt` is the index's own
+     * ordering key, so only the projection column still costs a read — bounded by the page limit.
+     */
+    const summarizeIndexRow = async (
+      row: SessionListPageRow,
+      signal: AbortSignal | undefined,
+    ): Promise<SessionSummary> => {
+      const projections = await coldListProjections(ctx, {
+        // 索引行不带日志格式版本；这一层只把 id/createdAt/cwd 当作身份校验的输入。
+        version: SESSION_FORMAT_VERSION,
+        id: row.id,
+        createdAt: row.createdAt,
+        ...row.cwd === undefined ? {} : { cwd: row.cwd },
+        ...row.parentSession === undefined ? {} : { parentSession: row.parentSession },
+        ...row.origin === undefined ? {} : { origin: row.origin },
+      }, signal)
+      return {
+        sessionId: row.id,
+        updatedAt: row.updatedAt,
+        running: false,
+        blank: !row.started,
+        // 索引行没有 agent-preset 字段：它只在「当前会话」的 UI 上有意义，而侧栏这一行不是。
+        ...row.parentSession === undefined ? {} : { parentSessionId: row.parentSession },
+        ...row.origin === undefined ? {} : { origin: row.origin },
+        ...row.cwd === undefined ? {} : { cwd: row.cwd },
+        ...projections === undefined ? {} : { projections },
+      }
+    }
     const persistence = ctx.get('sessionPersistence')
     const items = ctx.sessions.list()
       .filter(session => !sessionDeleted(session.id))
@@ -2101,7 +2133,20 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       .map(summarizeAttached)
     signal?.throwIfAborted()
     const attached = new Set(items.map(item => item.sessionId))
-    if (persistence !== undefined) {
+    // 索引快路径：一次索引读就拿到骨架、排序键与「是否已开始对话」，不再逐行扫
+    // `session_meta`、也不再逐行探空会话。没有索引的后端（或只实现 `list()` 的替身）拿不到这个方法，
+    // 于是下面的老路原样生效。
+    const listIndexPage = persistence?.listIndexPage?.bind(persistence)
+    const page = listIndexPage === undefined
+      ? undefined
+      : await listIndexPage({ limit: sessionListLimit, includeDelegated: false }, signal)
+    if (page !== undefined) {
+      signal?.throwIfAborted()
+      for (const row of page) {
+        if (attached.has(row.id)) continue
+        items.push(await summarizeIndexRow(row, signal))
+      }
+    } else if (persistence !== undefined) {
       const candidates = (await persistence.list(signal))
         .filter(meta => !attached.has(meta.id) && meta.cwd !== undefined && !isSubagentHeader(meta))
       signal?.throwIfAborted()

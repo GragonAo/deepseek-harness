@@ -28,6 +28,12 @@ Status: implemented
 - **应答按 `sessionListLimit` 截断**（`ApiProxyDefaults`，默认 `200`，按 `createdAt` 新到旧）。截断发生在
   冷会话富化**之前**，因此几千个会话的案件只付上限的代价；合并后的结果也受同一个上限约束，因为
   内存里的已附加会话同样可能超限。
+- **有索引的后端自己回答这一页。** `SessionPersistence.listIndexPage` 从存储自己的索引取出新到旧的行
+  （`started`、`lastPromptAt`、`updatedAt`、`parentSession`、`origin`、`cwd`），于是排序、子代理过滤、
+  页上界与「是否已开始对话」都变成一次索引读，而不是一遍 `session_meta` 扫描加逐行存在性探针。
+  出事的那个部署所用的 PostgreSQL 租户存储基于 `session_index` 实现它 —— 那些事实本来就和推进它们的
+  事件写在同一笔事务里。基类返回 `undefined`（"这里没有索引"），调用方回退到旧路径；JSONL 没有索引，
+  接缝上的测试替身也不受影响。标题仍来自投影列、受页上限约束 —— 它不是一个索引事实。
 
 ## Alternatives considered
 
@@ -54,7 +60,9 @@ Status: implemented
 
 `packages/host/apiproxy/tests/api-proxy-cold.spec.ts` 把两个界都钉住：带
 `parentSession`/`origin: 'subagent'` 的冷会话不出现在列表里；`sessionListLimit: 2` 面对六个冷会话时，
-应答只带最新的两条，而 `locate()` 恰好被调用两次 —— 被截掉的那些**根本没有被富化**。
+应答只带最新的两条，而 `locate()` 恰好被调用两次 —— 被截掉的那些**根本没有被富化**。第三个用例给接缝
+一个 `listIndexPage` 替身，断言行序与 blankness 都来自它，而 `list()` 与 `readFrom()` 一次都没被调用
+—— 这正是快路径"快"的含义。
 
 `packages/host/apiproxy/tests/api-proxy-workspace.spec.ts` 保留「`host/session-added` 帧带
 `parentSessionId`/`origin`」的断言，同时断言同一个子会话不在 `sessions.list` 里。
