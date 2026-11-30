@@ -40,6 +40,7 @@ import type {
 import {
   assertQuantity,
   buildSandboxPod,
+  DEFAULT_SANDBOX_READINESS_PROBE,
   MANAGED_LABEL,
   sandboxPodName,
   sandboxResources,
@@ -125,6 +126,27 @@ function raceAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 /* jscpd:ignore-end */
 
 /**
+ * 把「沙箱为什么没答话」写成有人能用的说法。
+ *
+ * `String(new TypeError('fetch failed'))` 只有 `TypeError: fetch failed` 一句：它把
+ * 「端口还没监听（ECONNREFUSED）」「握手中途被丢包（ETIMEDOUT）」「连上又被重置（ECONNRESET）」
+ * 三种完全不同的现场压成同一个字符串，而处理方式截然不同。undici 把这几类 errno 挂在
+ * `cause` 上，因此只要它在那里就带出来。
+ * @param error - 最后一次探活失败的原因。
+ * @returns 供人阅读的失败描述，形如 `TypeError: fetch failed (ECONNREFUSED)`。
+ */
+function describeAnswerFailure(error: unknown): string {
+  const text = String(error)
+  if (!(error instanceof Error) || error.cause === undefined) return text
+  const cause: unknown = error.cause
+  const code = typeof cause === 'object' && cause !== null && 'code' in cause
+    ? String((cause as { code?: unknown }).code)
+    : undefined
+  if (code !== undefined && code !== 'undefined') return `${text} (${code})`
+  return `${text} (cause: ${String(cause)})`
+}
+
+/**
  * Kubernetes 容器运行时（`ctx.containerRuntime`）。
  *
  * 每个 (租户, 用户) 一个裸 Pod。裸 Pod 没有控制器，因此不会有东西背着 host 把它重建；
@@ -176,6 +198,15 @@ export class K8sContainerRuntime extends ContainerRuntime {
     statusPollMs: z.natural().min(1).default(DEFAULT_STATUS_POLL_MS),
     readyTimeoutMs: z.natural().min(1).default(DEFAULT_READY_TIMEOUT_MS),
     readyPollMs: z.natural().min(1).default(DEFAULT_READY_POLL_MS),
+    // 就绪探针时序（秒）：每一项都有包内默认值，站点只需写想改的那几项。
+    // 它写进 pod spec，因而也进指纹：改了它就等于换了沙箱形态，运行中的旧 Pod 会被替换，
+    // 否则「配置已改」与「实际在跑」会长期不一致而没人发现。
+    readinessProbe: z.object({
+      initialDelaySeconds: z.natural().min(0).default(DEFAULT_SANDBOX_READINESS_PROBE.initialDelaySeconds),
+      periodSeconds: z.natural().min(1).default(DEFAULT_SANDBOX_READINESS_PROBE.periodSeconds),
+      timeoutSeconds: z.natural().min(1).default(DEFAULT_SANDBOX_READINESS_PROBE.timeoutSeconds),
+      failureThreshold: z.natural().min(1).default(DEFAULT_SANDBOX_READINESS_PROBE.failureThreshold),
+    }).default(DEFAULT_SANDBOX_READINESS_PROBE),
     transportTimeoutMs: z.natural().min(1).default(DEFAULT_TRANSPORT_TIMEOUT_MS),
     sandboxCacheTtlMs: z.natural().min(1).default(DEFAULT_SANDBOX_CACHE_TTL_MS),
     idleTimeoutMs: z.natural().min(1),
@@ -617,6 +648,8 @@ export class K8sContainerRuntime extends ContainerRuntime {
       env: this.sandboxEnv(tenantId, subject),
       toolExecPort: this.toolExecPort,
       workDir: this.workDir,
+      // 探针时序原样来自配置；省略项由 `buildSandboxPod` 侧解析成默认值。
+      ...(this.config.readinessProbe !== undefined ? { readinessProbe: this.config.readinessProbe } : {}),
       ...(resources !== undefined ? { resources } : {}),
       // 调度约束原样来自配置：一项都没配时连 `scheduling` 都不给，
       // Pod spec 里就不会出现 tolerations / nodeSelector / affinity 任何一个键。
@@ -727,7 +760,10 @@ export class K8sContainerRuntime extends ContainerRuntime {
     if (timeoutOf(d.signal, READY_TIMEOUT) === undefined) {
       throw new Error(`container-k8s: starting sandbox '${podName}' stopped before its tool-exec server answered`)
     }
-    throw new Error(`container-k8s: the tool-exec server of sandbox '${podName}' never answered: ${String(lastError)}`)
+    throw new Error(
+      `container-k8s: the tool-exec server of sandbox '${podName}' never answered within ${this.readyTimeoutMs}ms:`
+      + ` ${describeAnswerFailure(lastError)}`,
+    )
   }
 
   /**

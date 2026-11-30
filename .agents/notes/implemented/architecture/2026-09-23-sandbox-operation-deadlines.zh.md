@@ -16,9 +16,11 @@ Status: implemented
 
 现在有三层各自结束下层无法结束的等待。
 
-`container-docker` 的 `Config` 新增 `cliTimeoutMs`（默认 `60000`）、`startTimeoutMs`（默认 `180000`）和 `transportTimeoutMs`（默认 `600000`），并把就绪等待原本写死的常量变成 `readyTimeoutMs`（默认 `10000`）与 `readyPollMs`（默认 `30`）。每次容器 CLI 调用、整次冷启动、以及 tool-exec 往返都跑在 `dsh-timeout` 的 [`deadline`](../../../../packages/util/timeout/README.md) 之下；`runner.ts` 不变，因为它既有的「中止即杀」路径需要的正是传入信号。
+`container-docker` 的 `Config` 新增 `cliTimeoutMs`（默认 `60000`）、`startTimeoutMs`（默认 `180000`）和 `transportTimeoutMs`（默认 `600000`），并把就绪等待原本写死的常量变成 `readyTimeoutMs`（默认 `60000`）与 `readyPollMs`（默认 `500`）。每次容器 CLI 调用、整次冷启动、以及 tool-exec 往返都跑在 `dsh-timeout` 的 [`deadline`](../../../../packages/util/timeout/README.md) 之下；`runner.ts` 不变，因为它既有的「中止即杀」路径需要的正是传入信号。
 
 超过 `startTimeoutMs` 的启动会在抛错前清掉自己的 `starting` 条目并丢弃运行时。这就是本次事故的修复：失败的启动绝不能被缓存。`exec()` 还把 `await ensure(...)` 纳入调用方的融合期限之内，因此已中止或已过期的调用不再等待进行中的启动，而是直接逃出；启动本身仍会继续服务于共用同一 key 的其他调用方。
+
+> 就绪等待的两个默认值在本笔迹之后改过：`readyTimeoutMs` 现在是 `60000`、`readyPollMs` 是 `500`。它们界的那一段只在 Pod Ready 之后才开始，而 10 秒盖不住一台繁忙的节点。Kubernetes provider 也把那句 `Ready` 卡在了 tool-exec 端口上。见 [沙箱 Pod 只在 tool-exec 端口开始监听后才报 Ready](../../bug-fix/2026-11-30-sandbox-ready-waits-for-tool-exec.zh.md)：它取代的是本笔迹里的数字，而不是这个决定。
 
 超过上界的 tool-exec 往返不会被重试。既有的替换规则假定「拒绝」意味着命令从未执行——这对传输或协议失败成立，对超时不成立：命令可能仍在容器里运行。
 
@@ -36,7 +38,7 @@ Status: implemented
 
 ## 后果
 
-- 多租户部署在 `container-runtime` 上设置 `cliTimeoutMs: 60000`、`startTimeoutMs: 180000`、`transportTimeoutMs: 600000`、`readyTimeoutMs: 10000`、`readyPollMs: 30`，并在两个 `tool-subagent` 实例上设置 `foregroundTimeoutMs: 1800000`。`transportTimeoutMs` 覆盖命令在容器内的执行时间，因此它高于那些更早结束调用的面向模型期限（shell 120 秒、委派 30 分钟）。
+- 多租户部署在 `container-runtime` 上设置 `cliTimeoutMs: 60000`、`startTimeoutMs: 180000`、`transportTimeoutMs: 600000`、`readyTimeoutMs: 60000`、`readyPollMs: 500`，并在两个 `tool-subagent` 实例上设置 `foregroundTimeoutMs: 1800000`。`transportTimeoutMs` 覆盖命令在容器内的执行时间，因此它高于那些更早结束调用的面向模型期限（shell 120 秒、委派 30 分钟）。
 - 卡死的容器守护进程现在的代价是一次失败的工具调用，以及下次调用时重新启动，而不再是把该主体的每次工具调用都停到宿主重启为止。
 - 在 `docker run -d` 之后失败的启动仍会在同名容器下留下一个容器，直到下次启动清除它；这与任何失败启动的既有行为一致，清除它的是下次启动的 `rm -f`。
 - 交叉链接：本次保留的替换规则见[exec 失败时的沙箱替换](2026-09-22-sandbox-replacement-on-exec-failure.md)；期限原语与消费已声明 `timeoutMs` 的策略分别见[超时期限库](2026-07-06-timeout-deadline-library.md)与[工具调用超时策略](2026-07-07-tool-call-timeout-policy.md)。

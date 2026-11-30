@@ -311,6 +311,39 @@ describe('pod assembly', () => {
     expect(spec.initContainers[0]!.volumeMounts).toHaveLength(mounts.length)
   })
 
+  it('reports Ready only once the tool-exec port is listening', () => {
+    const spec = built.spec.spec as {
+      containers: { ports: { containerPort: number }[]; readinessProbe?: { tcpSocket?: { port: number } } }[]
+    }
+    const container = spec.containers[0]!
+    // 没有这条探针时，Pod 在容器进程起来的那一刻就是 Ready，而 entrypoint 绑定端口是它自己的事：
+    // 宿主据此认为沙箱可用，第一条命令撞上连接被拒，报成 `never answered: TypeError: fetch failed`。
+    expect(container.readinessProbe?.tcpSocket?.port).toBe(container.ports[0]!.containerPort)
+    // 只探 TCP：HTTP 探针会真的跑一条命令。
+    expect(container.readinessProbe).not.toHaveProperty('httpGet')
+  })
+
+  it('takes the probe timings from configuration, and treats them as part of the sandbox identity', () => {
+    const input = {
+      namespace: 'dsh', image: 'i', imagePullPolicy: 'IfNotPresent', podName: 'p', command: ['c'],
+      mounts, env: {}, toolExecPort: 8642, workDir: WORK_DIR,
+    }
+    const slow = buildSandboxPod({ ...input, readinessProbe: { periodSeconds: 10, failureThreshold: 6 } })
+    const probe = (slow.spec.spec as {
+      containers: { readinessProbe: Record<string, unknown> }[]
+    }).containers[0]!.readinessProbe
+    // 站点给的那两项生效，没给的两项仍是包内默认值：冷启动慢的集群只需改想改的那几项。
+    expect(probe).toEqual({
+      tcpSocket: { port: 8642 },
+      initialDelaySeconds: 1,
+      periodSeconds: 10,
+      timeoutSeconds: 1,
+      failureThreshold: 6,
+    })
+    // 时序进 spec，因此也进指纹：改了它运行中的旧 Pod 必须被替换，否则配置与实际长期不一致。
+    expect(slow.fingerprint).not.toBe(buildSandboxPod(input).fingerprint)
+  })
+
   it('drops the capabilities a sandbox never needs', () => {
     const container = (built.spec.spec as { containers: { securityContext: Record<string, unknown> }[] }).containers[0]!
     expect(container.securityContext).toMatchObject({ allowPrivilegeEscalation: false, capabilities: { drop: ['ALL'] }, readOnlyRootFilesystem: true })

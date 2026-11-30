@@ -171,6 +171,8 @@ class FakeClient implements ToolExecClient {
   readonly requests: { baseUrl: string; req: ToolExecRequest }[] = []
   /** 还需要失败几次的命令请求（就绪探测不算）。 */
   failures = 0
+  /** 设置后，每次就绪探测都抛这个错误——模拟「沙箱服务一直不应答」。 */
+  readyFailure: Error | undefined
   /** 设置后，`argv[0]` 与 `program` 相同的命令会挂到 `gate` 完成为止。 */
   hold: { program: string; gate: Promise<void> } | undefined
   /** 这个沙箱里的交互式会话：一次信号投递结束它，此后进程表读不到活着的进程组。 */
@@ -182,6 +184,7 @@ class FakeClient implements ToolExecClient {
     if (isSignalRequest(req)) this.pty?.kill()
     // 就绪探测永远答得上话：这些用例测的是命令自己的失败，不是沙箱起不来。
     if (req.argv[0] === 'sh') {
+      if (this.readyFailure !== undefined) throw this.readyFailure
       // 交互式会话的身份探测：报一个活着的会话，以及带头的那一组。
       if (req.argv.join(' ').includes('DSH_PTY_MEMBER')) {
         const alive = this.pty === undefined || this.pty.alive
@@ -295,8 +298,10 @@ describe('插件协议', () => {
       cliTimeoutMs: 60_000,
       startTimeoutMs: 180_000,
       statusPollMs: 500,
-      readyTimeoutMs: 10_000,
-      readyPollMs: 30,
+      readyTimeoutMs: 60_000,
+      readyPollMs: 500,
+      // 探针时序是站点参数：默认值必须出现在 schema 上，否则「不改就按默认」在部署里是空话。
+      readinessProbe: { initialDelaySeconds: 1, periodSeconds: 2, timeoutSeconds: 1, failureThreshold: 3 },
       transportTimeoutMs: 600_000,
       sandboxCacheTtlMs: 5_000,
       maxOutputBytes: 67_108_864,
@@ -597,6 +602,17 @@ describe('沙箱生命周期', () => {
     expect(cluster.deletes()).toBe(1)
     expect(cluster.creates()).toBe(2)
     expect(client.commands().at(-1)?.argv).toEqual(['echo', 'hi'])
+  }, 30000)
+
+  it('names the errno behind an unanswered readiness probe, not just "fetch failed"', async () => {
+    const { rt, client } = harness({ readyTimeoutMs: 60, readyPollMs: 5 })
+    // undici 把真正的现场挂在 `cause.code` 上：ECONNREFUSED（端口还没监听）与 ETIMEDOUT
+    // （握手中途丢包）处理方式截然不同，只留下 `TypeError: fetch failed` 就只能靠人工去现场复现。
+    const refused: Error & { cause?: unknown } = new TypeError('fetch failed')
+    refused.cause = Object.assign(new Error('connect ECONNREFUSED 10.0.0.9:8642'), { code: 'ECONNREFUSED' })
+    client.readyFailure = refused
+
+    await expect(execOnce(rt)).rejects.toThrow('ECONNREFUSED')
   }, 30000)
 
   it('detaches a cancelled caller without cancelling the start its peer is waiting on', async () => {

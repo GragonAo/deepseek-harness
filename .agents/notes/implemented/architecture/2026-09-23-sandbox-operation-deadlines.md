@@ -16,9 +16,11 @@ Nothing downstream could compensate. The shell's own 120 s deadline reaches only
 
 Three layers now end a wait the layer below cannot.
 
-`container-docker` `Config` gains `cliTimeoutMs` (default `60000`), `startTimeoutMs` (default `180000`), and `transportTimeoutMs` (default `600000`), and the readiness wait's hardcoded constants become `readyTimeoutMs` (default `10000`) and `readyPollMs` (default `30`). Every container CLI invocation, the whole cold start, and the tool-exec round trip run under [`deadline`](../../../../packages/util/timeout/README.md) from `dsh-timeout`; `runner.ts` is unchanged, because passing a signal is what its existing kill-on-abort path needed.
+`container-docker` `Config` gains `cliTimeoutMs` (default `60000`), `startTimeoutMs` (default `180000`), and `transportTimeoutMs` (default `600000`), and the readiness wait's hardcoded constants become `readyTimeoutMs` (default `60000`) and `readyPollMs` (default `500`). Every container CLI invocation, the whole cold start, and the tool-exec round trip run under [`deadline`](../../../../packages/util/timeout/README.md) from `dsh-timeout`; `runner.ts` is unchanged, because passing a signal is what its existing kill-on-abort path needed.
 
 A start that exceeds `startTimeoutMs` clears its `starting` entry and discards the runtime before throwing. This is the incident's fix: a failed start must never stay cached. `exec()` also brings `await ensure(...)` inside the caller's fused deadline, so an aborted or expired call stops waiting on a start in flight instead of joining it; the start itself continues for whoever else shares the key.
+
+> The readiness wait's defaults were revised after this note: `readyTimeoutMs` is now `60000` and `readyPollMs` `500`, because the phase they bound starts only once the Pod is Ready and 10 s did not cover a busy node. The Kubernetes provider also gates that `Ready` on the tool-exec port. See [A sandbox pod reports Ready only once its tool-exec port is listening](../../bug-fix/2026-11-30-sandbox-ready-waits-for-tool-exec.md), which partially supersedes this note's numbers rather than its decision.
 
 A tool-exec round trip that exceeds its bound is not retried. The existing replacement rule assumes a rejection means the command never ran — true for a transport or protocol failure, false for a timeout, where the command may still be executing inside the container.
 
@@ -36,7 +38,7 @@ A tool-exec round trip that exceeds its bound is not retried. The existing repla
 
 ## Consequences
 
-- The multi-tenant deployment sets `cliTimeoutMs: 60000`, `startTimeoutMs: 180000`, `transportTimeoutMs: 600000`, `readyTimeoutMs: 10000`, and `readyPollMs: 30` on `container-runtime`, and `foregroundTimeoutMs: 1800000` on both `tool-subagent` instances. `transportTimeoutMs` covers the command's own execution inside the container, so it stays above the model-facing deadlines (shell 120 s, delegation 30 min) that end a call earlier.
+- The multi-tenant deployment sets `cliTimeoutMs: 60000`, `startTimeoutMs: 180000`, `transportTimeoutMs: 600000`, `readyTimeoutMs: 60000`, and `readyPollMs: 500` on `container-runtime`, and `foregroundTimeoutMs: 1800000` on both `tool-subagent` instances. `transportTimeoutMs` covers the command's own execution inside the container, so it stays above the model-facing deadlines (shell 120 s, delegation 30 min) that end a call earlier.
 - A wedged container daemon now costs one failed tool call and a fresh start on the next one, instead of stopping every tool call for that subject until the host restarts.
 - A start that fails after `docker run -d` still leaves a container under the stable name until the next start clears it; this matches the pre-existing behaviour on any failed start, and the next start's `rm -f` is what removes it.
 - Cross-links: the replacement rule this change keeps is [sandbox replacement on exec failure](2026-09-22-sandbox-replacement-on-exec-failure.md); the deadline primitive and the policy that consumes a declared `timeoutMs` are [the timeout deadline library](2026-07-06-timeout-deadline-library.md) and [the tool-call timeout policy](2026-07-07-tool-call-timeout-policy.md).

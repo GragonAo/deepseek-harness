@@ -151,9 +151,12 @@ export interface Config {
    * is the largest of these deadlines. Defaults to 600000.
    */
   transportTimeoutMs?: number
-  /** Milliseconds to wait for a cold container's tool-exec server to answer. Defaults to 10000. */
+  /**
+   * Milliseconds to wait for a started container's tool-exec server to answer.
+   * Bounds only the post-start wait, not the whole cold start. Defaults to 60000.
+   */
   readyTimeoutMs?: number
-  /** Milliseconds between tool-exec readiness polls. Defaults to 30. */
+  /** Milliseconds between tool-exec readiness polls. Defaults to 500. */
   readyPollMs?: number
   /**
    * Memory ceiling in Docker's size syntax (e.g. `2g`), applied with
@@ -184,10 +187,23 @@ export const DEFAULT_CLI_TIMEOUT_MS = 60_000
 export const DEFAULT_START_TIMEOUT_MS = 180_000
 /** Default for {@link Config.transportTimeoutMs}. */
 export const DEFAULT_TRANSPORT_TIMEOUT_MS = 600_000
-/** Default for {@link Config.readyTimeoutMs}. */
-export const DEFAULT_READY_TIMEOUT_MS = 10_000
-/** Default for {@link Config.readyPollMs}. */
-export const DEFAULT_READY_POLL_MS = 30
+/**
+ * Default for {@link Config.readyTimeoutMs}.
+ *
+ * This bounds only the wait for the tool-exec server *after* the container is started, not the
+ * whole cold start (that is `startTimeoutMs`). 10 s was the old value and is too tight once the
+ * container's first steps are slow — boot, bind, and the first workspace access all happen
+ * inside it, and a busy host can spend hundreds of milliseconds on one loopback round trip.
+ * Kept equal to `container-k8s`'s value: the two providers bound the same wait.
+ */
+export const DEFAULT_READY_TIMEOUT_MS = 60_000
+/**
+ * Default for {@link Config.readyPollMs}.
+ *
+ * Polling every 30 ms buys nothing while the host is busy: it loses the event loop and spends
+ * its budget on retries. 500 ms still leaves 120 attempts inside a 60 s budget.
+ */
+export const DEFAULT_READY_POLL_MS = 500
 /** Default for {@link Config.toolExecImagePath}. */
 export const DEFAULT_TOOL_EXEC_IMAGE_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
 /** Default for {@link Config.sandboxCacheTtlMs}. */

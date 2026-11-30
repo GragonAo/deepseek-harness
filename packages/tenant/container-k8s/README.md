@@ -35,7 +35,7 @@ Kubernetes 租户容器运行时：每个 (租户, 用户) 一个裸沙箱 Pod�
 
 ## 配置
 
-`namespace` 与 `image` 必填，且在加载时校验。每次 `kubectl` 调用都限定到 `namespace`，provider 不在别处创建、读取或删除沙箱 Pod，因此一个 provider 实例在其整个存活期内只在一个 namespace 中工作。每个集群都拥有的四个 namespace（`default`、`kube-system`、`kube-public`、`kube-node-lease`）在加载时被拒绝：它们在任何集群上都是错的，且仅凭配置即可判定。属于某个集群的名字——业务 namespace、某存储组件的 namespace——被有意排除在外，因为本包无法知道它们；在这些名字上让错误取值无害的是集群：它为宿主 ServiceAccount 准备的 Role 只够到一个 namespace。其余全部可选并带 schema 默认值：`kubectlBinary`、`imagePullPolicy`、`toolExecPort`、`workDir`、`caseReadOnly`、`usersReadOnly`、`usersRoot`、`systemRoot`、`toolsRoot`、`pythonRoot`、`assetMounts`、`assetsClaim`、`assetsRoot`、`command`、`env`、`idleTimeoutMs`、`maxOutputBytes`、`sandboxCacheTtlMs`、`memoryLimit`、`cpuLimit`、`nodeSelector`、`tolerations`、`affinity`，以及 `cliTimeoutMs` / `startTimeoutMs` / `readyPollMs` 三个上限。
+`namespace` 与 `image` 必填，且在加载时校验。每次 `kubectl` 调用都限定到 `namespace`，provider 不在别处创建、读取或删除沙箱 Pod，因此一个 provider 实例在其整个存活期内只在一个 namespace 中工作。每个集群都拥有的四个 namespace（`default`、`kube-system`、`kube-public`、`kube-node-lease`）在加载时被拒绝：它们在任何集群上都是错的，且仅凭配置即可判定。属于某个集群的名字——业务 namespace、某存储组件的 namespace——被有意排除在外，因为本包无法知道它们；在这些名字上让错误取值无害的是集群：它为宿主 ServiceAccount 准备的 Role 只够到一个 namespace。其余全部可选并带 schema 默认值：`kubectlBinary`、`imagePullPolicy`、`toolExecPort`、`workDir`、`caseReadOnly`、`usersReadOnly`、`usersRoot`、`systemRoot`、`toolsRoot`、`pythonRoot`、`assetMounts`、`assetsClaim`、`assetsRoot`、`command`、`env`、`idleTimeoutMs`、`maxOutputBytes`、`sandboxCacheTtlMs`、`memoryLimit`、`cpuLimit`、`nodeSelector`、`tolerations`、`affinity`、`readinessProbe`，以及 `cliTimeoutMs` / `startTimeoutMs` / `readyTimeoutMs` / `readyPollMs` 四个上限。
 
 `caseReadOnly` 与 `usersReadOnly` 默认都为真：`/case` 是一个案件下所有用户共用的工作目录，`/global` 是该 subject 的跨案件工作目录，两者都由业务侧写入，沙箱只是读取方。让它们可写意味着一个用户的沙箱能改到同案件其他用户的输入。默认只读时，想改这两棵树的沙箱侧写入会以权限错误失败，这是有意的：产物与技能应当走业务侧的管理接口或工具。`<workspaceRoot>/users/<subject>/work`（`/workspace`）、`<workspaceRoot>/users/<subject>/sessions`（`/sessions`）与容器本地的工作目录仍然可写。
 
@@ -50,6 +50,8 @@ Kubernetes 租户容器运行时：每个 (租户, 用户) 一个裸沙箱 Pod�
 `idleTimeoutMs` 就是这份预算。provider 把它作为 `DSH_TOOL_EXEC_IDLE_MS` 注入 Pod 环境，容器内的 tool-exec 服务在那么长时间没有请求到达、且没有东西正在执行时退出。比预算更长的命令绝不会被打断：进行中的请求不算空闲。退出后的容器让它的 Pod 以 `Succeeded` 结束（`restartPolicy: Never`），下一次启动会删除本 provider 持有的终态 Pod（`-l dsh.dev/managed=true` 加一个 `status.phase` 选择器）——只删终态 Pod，因为 `Running` 或 `Pending` 的 Pod 可能是另一个副本的沙箱。
 
 无法服务的沙箱会被删除而不是留在原地。在 `startTimeoutMs` 内始终未就绪的 Pod，或已就绪但其 tool-exec 服务始终不应答的 Pod，对每个副本都不可用：收养覆盖 `Running`/`Pending` 的 Pod，留着它就会永久占住该 (租户, 用户)，而每次重试都收养同一个坏 Pod。
+
+「就绪」指的是 tool-exec 端口已经在服务，而不只是容器进程存在：沙箱容器带一条 `tcpSocket` 就绪探针（探的是同一个 `toolExecPort`），所以 `Ready` 与「能跑命令」之间不再有一段无人担保的空档。探针之后的 `readyTimeoutMs` 只覆盖剩下的那一小步。
 
 省略 `idleTimeoutMs` 意味着沙箱永不自行退出。`sandboxCacheTtlMs` 仍然限制宿主复用其缓存句柄的时长；在存活句柄之下退出的沙箱，代价是一次失败 exec，重试路径会据此重建。
 

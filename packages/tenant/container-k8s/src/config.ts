@@ -5,6 +5,8 @@
  * 集群的拓扑发给所有集群。
  * @module @deepseek-ai/dsh-container-k8s/config
  */
+import type { SandboxReadinessProbe } from './pod-spec.ts'
+
 export const CLUSTER_NAMESPACES = ['default', 'kube-system', 'kube-public', 'kube-node-lease'] as const
 
 /** 期限码：本 provider 给自家的到期时刻打上它们，好把「自己超时」与「调用方取消」分开。 */
@@ -47,10 +49,24 @@ export const SANDBOX_MPLCONFIG_DIR = '/tmp/matplotlib'
 export const DEFAULT_START_TIMEOUT_MS = 180_000
 /** {@link Config.statusPollMs} 的默认值。 */
 export const DEFAULT_STATUS_POLL_MS = 500
-/** {@link Config.readyTimeoutMs} 的默认值。 */
-export const DEFAULT_READY_TIMEOUT_MS = 10_000
-/** {@link Config.readyPollMs} 的默认值。 */
-export const DEFAULT_READY_POLL_MS = 30
+/**
+ * {@link Config.readyTimeoutMs} 的默认值。
+ *
+ * 这是「Pod 已 Ready 之后，等 tool-exec 服务答话」的预算，不是整次冷启动的预算
+ * （那是 `startTimeoutMs`，默认 180 秒）。10 秒是过去的取值，在挂 RWX 卷的集群上不够：
+ * 容器起来之后还有 entrypoint 绑定端口、首次 stat 工作区等步骤，而这段时间里宿主若正忙
+ * （同进程还在跑别的轮次），连本地回环的一次往返都可能占掉几百毫秒。实测的失败形态是
+ * `never answered: TimeoutReason: CONTAINER_READY_TIMEOUT after 10000ms`，
+ * 之后宿主要把沙箱删掉重建一遍，用户的轮次直接失败。
+ */
+export const DEFAULT_READY_TIMEOUT_MS = 60_000
+/**
+ * {@link Config.readyPollMs} 的默认值。
+ *
+ * 30 毫秒的轮询在宿主繁忙时并没有意义：抢不到事件循环，反而把预算耗在重试上。
+ * 500 毫秒配合 60 秒预算仍有 120 次机会，足够覆盖冷启动的空档。
+ */
+export const DEFAULT_READY_POLL_MS = 500
 /** {@link Config.transportTimeoutMs} 的默认值。 */
 export const DEFAULT_TRANSPORT_TIMEOUT_MS = 600_000
 /** {@link Config.sandboxCacheTtlMs} 的默认值。 */
@@ -241,13 +257,22 @@ export interface Config {
   statusPollMs?: number
   /**
    * Pod 报告就绪之后，再等它内部 tool-exec 服务答得上话的时间上限，单位毫秒。
-   * Pod 的 Ready 只说明容器进程起来了，而 tool-exec 服务何时开始监听端口是镜像 entrypoint
-   * 自己的事，这段空档里第一条命令会撞上连接被拒。默认 10000，与 `container-docker`
-   * 的同名字段同义。
+   *
+   * 这条预算只在 Pod **已经 Ready** 之后才开始计时，而 Pod 的 Ready 由就绪探针给出（见
+   * `readinessProbe`）：探针探的是 tool-exec 端口，所以 Ready 已经等于「服务在听」。默认 60000，
+   * 与 `container-docker` 的同名字段同义 —— 两个 provider 界的是同一段等待。
    */
   readyTimeoutMs?: number
-  /** 上面那次等待每次重试之间的间隔，单位毫秒。默认 30，与 `container-docker` 的同名字段同义。 */
+  /** 上面那次等待每次重试之间的间隔，单位毫秒。默认 500，与 `container-docker` 的同名字段同义。 */
   readyPollMs?: number
+  /**
+   * 沙箱容器就绪探针的时序，单位秒。探的是 tool-exec 端口（TCP），因此 Ready 等于「端点在服务」。
+   *
+   * 省略任一项取包内默认值（1 / 2 / 1 / 3）。冷启动慢的集群（跨网络卷挂载、镜像大、节点忙）
+   * 需要更长的 `periodSeconds` 与更高的 `failureThreshold`；本地快速集群希望它尽快 Ready。
+   * 它写进 Pod spec，因而也进 spec 指纹：改了它就等于换了沙箱形态，运行中的旧 Pod 会被替换。
+   */
+  readinessProbe?: Partial<SandboxReadinessProbe>
   /**
    * 一次 tool-exec HTTP 往返的时间上限，单位毫秒。它覆盖命令在沙箱内的执行，不只是连接，
    * 因此是这几个期限里最大的那个。默认 600000，与 `container-docker` 的同名字段同义。

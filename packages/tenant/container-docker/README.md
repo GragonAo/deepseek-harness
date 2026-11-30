@@ -25,8 +25,8 @@
     # cliTimeoutMs: 60000           # optional: bound on one docker/podman invocation
     # startTimeoutMs: 180000        # optional: bound on one whole cold start
     # transportTimeoutMs: 600000    # optional: bound on one tool-exec round trip
-    # readyTimeoutMs: 10000         # optional: bound on the wait for /exec to answer
-    # readyPollMs: 30               # optional: interval between readiness probes
+    # readyTimeoutMs: 60000         # optional: bound on the wait for /exec to answer
+    # readyPollMs: 500              # optional: interval between readiness probes
 ```
 
 ## 容器模型

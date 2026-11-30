@@ -87,6 +87,42 @@ export interface SandboxScheduling {
   affinity?: Readonly<Record<string, unknown>>
 }
 
+/**
+ * 沙箱容器就绪探针的时序（秒）。
+ *
+ * 探针探的是 tool-exec 端口本身，所以「Pod Ready」等于「服务在听」，宿主在 `Ready` 之后
+ * 那一段的等待才只覆盖剩下的步骤。时序是站点参数而不是包的常量：冷启动很慢的集群
+ * （跨网络卷挂载、镜像很大、节点很忙）需要更长的周期与更高的失败阈值，而本地的
+ * 快速集群希望它尽快变成 Ready。省略任一项都用这里给出的默认值。
+ */
+export interface SandboxReadinessProbe {
+  /** 容器起来后等多久开始探。 */
+  initialDelaySeconds: number
+  /** 两次探测之间的间隔。 */
+  periodSeconds: number
+  /** 单次探测的超时。 */
+  timeoutSeconds: number
+  /** 连续失败多少次才判为未就绪。 */
+  failureThreshold: number
+}
+
+/** {@link SandboxReadinessProbe} 各字段的默认值；只在调用方省略该项时使用。 */
+export const DEFAULT_SANDBOX_READINESS_PROBE: SandboxReadinessProbe = {
+  initialDelaySeconds: 1,
+  periodSeconds: 2,
+  timeoutSeconds: 1,
+  failureThreshold: 3,
+}
+
+/**
+ * 把配置里「可能只写了一半」的探针时序解析成完整的一份。
+ * @param configured - 站点配置给出的部分取值，可为 `undefined`。
+ * @returns 每一项都有值的探针时序。
+ */
+export function resolveSandboxReadinessProbe(configured?: Partial<SandboxReadinessProbe>): SandboxReadinessProbe {
+  return { ...DEFAULT_SANDBOX_READINESS_PROBE, ...configured }
+}
+
 /** 决定一个沙箱 Pod 完整 spec 的全部输入。 */
 export interface SandboxPodInput {
   /** 创建 Pod 的 Kubernetes 命名空间。 */
@@ -125,6 +161,13 @@ export interface SandboxPodInput {
    * 沙箱与其它 Pod 一样遵循集群的污点与调度策略。
    */
   scheduling?: SandboxScheduling
+  /**
+   * 就绪探针的时序；省略项取 {@link DEFAULT_SANDBOX_READINESS_PROBE}。
+   *
+   * 它进 spec，因此也进指纹：站点改了探针时序就等于换了沙箱的形态，运行中的旧 Pod 会被替换，
+   * 否则「配置已改」与「实际在跑」会长期不一致而没人发现。
+   */
+  readinessProbe?: Partial<SandboxReadinessProbe>
 }
 
 /** 一份 Pod spec：结构完整，但对象层面刻意放宽了类型。 */
@@ -258,6 +301,16 @@ export function buildSandboxPod(input: SandboxPodInput): { spec: SandboxPodSpec;
           // 得出不同结论。
           env: Object.entries(input.env).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([name, value]) => ({ name, value })),
           ports: [{ name: 'tool-exec', containerPort: input.toolExecPort }],
+          // 就绪探针探的是 tool-exec 的端口，而不是「进程还活着」：没有这条时，Pod 在容器
+          // 起来、entrypoint 还没绑定端口的那段空档里就已经是 Ready，于是宿主的
+          // `confirmSandbox` 会以为沙箱可用，第一条命令撞上连接被拒并报成
+          // `never answered: TypeError: fetch failed`。有了它，`waitReady` 的 Ready 才等于
+          // 「服务在听」，`readyTimeoutMs` 那段预算才只覆盖真正剩下的那一小步。
+          // 只探 TCP 不探 HTTP 路径：`POST /exec` 会真的跑命令，探针不能有副作用。
+          readinessProbe: {
+            tcpSocket: { port: input.toolExecPort },
+            ...resolveSandboxReadinessProbe(input.readinessProbe),
+          },
           // readOnlyRootFilesystem 让根文件系统没有任何可写之处；
           // 否则一条需要临时文件的命令会因为与它被要求做的事无关的原因失败。
           volumeMounts: [
