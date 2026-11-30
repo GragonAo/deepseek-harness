@@ -3,9 +3,13 @@ import type { IncomingMessage, Server, ServerResponse } from 'node:http'
 
 /** One scripted behavior for the next request the mock server receives. */
 export type Behavior =
-  | { kind: 'sse'; events: string[]; delayMs?: number }
+  /**
+   * `headers` ride the stream responses too, so a test can hand the adapter the upstream request
+   * id it is expected to report on a mid-body failure.
+   */
+  | { kind: 'sse'; events: string[]; delayMs?: number; headers?: Record<string, string> }
   | { kind: 'http-error'; status: number; body: string; contentType?: string; headers?: Record<string, string> }
-  | { kind: 'close-early'; events: string[] }
+  | { kind: 'close-early'; events: string[]; headers?: Record<string, string> }
 
 export interface MockServer {
   url: string
@@ -55,7 +59,7 @@ export async function mockServer(script: Behavior[]): Promise<MockServer> {
         response.end(behavior.body)
         return
       }
-      response.writeHead(200, { 'content-type': 'text/event-stream' })
+      response.writeHead(200, { 'content-type': 'text/event-stream', ...behavior.headers })
       const write = (index: number): void => {
         if (index >= behavior.events.length) {
           if (behavior.kind === 'sse') response.end()

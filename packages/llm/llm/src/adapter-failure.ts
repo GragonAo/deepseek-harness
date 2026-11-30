@@ -4,11 +4,19 @@
  * @module @deepseek-ai/dsh-llm/adapter-failure
  */
 
-import { HarnessError } from './error.ts'
+import { errorChain, HarnessError } from './error.ts'
 import type { LlmFailure } from './types.ts'
 
 /**
  * Detach serializable provider facts from a value thrown by an adapter.
+ *
+ * The message always carries the full `cause` chain, not just the wrapper. A bare
+ * `DeepSeek API stream from … failed` says nothing about *why*: `ECONNRESET` (the peer hung up),
+ * `ETIMEDOUT` (the path went quiet), `UND_ERR_SOCKET: other side closed`, and a clean early EOF are
+ * four different incidents whose fixes share nothing, and the chain is the only place that
+ * distinction survives. This is the single funnel every adapter failure passes through on its way
+ * into the session log, so enriching it here covers `turn/end`, `llm/retry`, and every diagnostic
+ * derived from them.
  * @param value - arbitrary value thrown during adapter dispatch or iteration.
  * @returns immutable provider-neutral facts suitable for a terminal finish chunk.
  * @internal
@@ -17,15 +25,34 @@ export function normalizeLlmFailure(value: unknown): LlmFailure {
   const error = value instanceof Error
     ? value
     : new HarnessError(thrownMessage(value), 'UNKNOWN', { cause: value })
+  const message = describeFailure(error)
   // Cross-package copies preserve own data but not class identity. Trust the
   // carried facts only when both own properties agree after validation.
   const carried = ownFailureSnapshot(error)
-  if (carried !== undefined && carried.code === ownErrorCode(error)) return carried
-  return Object.freeze({
-    message: errorMessage(error),
-    code: harnessErrorCode(error),
-  })
+  if (carried !== undefined && carried.code === ownErrorCode(error)) {
+    return carried.message === message ? carried : Object.freeze({ ...carried, message })
+  }
+  return Object.freeze({ message, code: harnessErrorCode(error) })
 }
+
+/**
+ * Render a thrown error with its whole cause chain for the durable record.
+ *
+ * `errorChain` already contains the wrapper message, so an error without a cause renders exactly
+ * as before; an error whose cause repeats the message renders once. A chain that collapsed because
+ * the thrown value could not be rendered at all (a hostile getter or coercion) falls back to the
+ * plain message: logging `<unrenderable value>` as the whole failure would hide what did happen.
+ * @param error - the thrown value, already narrowed to an `Error`.
+ * @returns the outermost message followed by every distinct cause.
+ */
+function describeFailure(error: Error): string {
+  const rendered = errorChain(error)
+  if (rendered.includes(UNRENDERABLE_VALUE)) return errorMessage(error)
+  return rendered.length > 0 ? rendered : errorMessage(error)
+}
+
+/** Placeholder `errorChain` substitutes for a value it refuses to render. */
+const UNRENDERABLE_VALUE = '<unrenderable value>'
 
 /** Render a non-Error throw without letting hostile coercion escape normalization. */
 function thrownMessage(value: unknown): string {

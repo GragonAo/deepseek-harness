@@ -381,6 +381,18 @@ export class DeepSeekAdapter extends LlmAdapter {
       throw new LlmError('DeepSeek API returned no response body', 'EMPTY_RESPONSE')
     }
 
-    yield* translate(parseSse(response.body, onComment))
+    // 应答头一到就留下请求号：流若在读到一半断掉，只有这里还看得见它，而报障时
+    // 上游只认自己的请求号 —— 没有它，日志只能说出"某个端点失败"。
+    const id = requestId(response.headers)
+    try {
+      yield* translate(parseSse(response.body, onComment))
+    } catch (error: unknown) {
+      if (error instanceof LlmError) throw error
+      throw new LlmError(
+        `DeepSeek API stream from ${connection.baseURL} failed`,
+        'TRANSPORT',
+        { cause: error, ...id === undefined ? {} : { requestId: id } },
+      )
+    }
   }
 }

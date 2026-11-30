@@ -1,7 +1,33 @@
 import { describe, expect, it } from 'vitest'
 import { normalizeLlmFailure } from '../src/adapter-failure.ts'
+import { LlmError, ProviderRequestId } from '../src/index.ts'
 
 describe('adapter failure normalization', () => {
+  it('renders the whole cause chain into the recorded message', () => {
+    // 一条 `TRANSPORT` 只写"某个端点失败"是不够的：真正的现场挂在 cause 链上，
+    // 拒绝连接、对端关闭、路径超时三种处置方式完全不同。
+    const cause = new TypeError('terminated', {
+      cause: Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }),
+    })
+    const failure = normalizeLlmFailure(new LlmError('DeepSeek API stream failed', 'TRANSPORT', { cause }))
+    expect(failure.code).toBe('TRANSPORT')
+    expect(failure.message).toBe('DeepSeek API stream failed: terminated: other side closed')
+  })
+
+  it('keeps provider facts while replacing the rendered message', () => {
+    const failure = normalizeLlmFailure(new LlmError('http failed', 'SERVER', {
+      status: 503,
+      requestId: ProviderRequestId('req-7'),
+      cause: new Error('upstream reset'),
+    }))
+    expect(failure).toEqual({
+      message: 'http failed: upstream reset',
+      code: 'SERVER',
+      status: 503,
+      requestId: 'req-7',
+    })
+  })
+
   it('contains hostile non-Error coercion', () => {
     const thrown = { [Symbol.toPrimitive]: () => { throw new Error('coercion failed') } }
     expect(normalizeLlmFailure(thrown)).toEqual({ message: 'LLM adapter failed', code: 'UNKNOWN' })

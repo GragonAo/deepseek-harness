@@ -527,17 +527,16 @@ describe('DeepSeekAdapter against a mock server', () => {
     expect(httpErrorCode(418)).toBe('HTTP_418')
   })
 
-  it('reports a transport failure with the endpoint in the message', async () => {
+  it('reports a transport failure with the endpoint and the underlying cause in the message', async () => {
     // Port 1 is reserved/unbound, so the service normalizes the fetch failure.
     const ctx = await harness('http://127.0.0.1:1')
     const result = await assemble(ctx, { model: 'deepseek-v4-flash', messages: [] })
-    expect(result.finish).toMatchObject({
-      kind: 'error',
-      failure: {
-        code: 'TRANSPORT',
-        message: 'DeepSeek API request to http://127.0.0.1:1 failed',
-      },
-    })
+    expect(result.finish.kind).toBe('error')
+    if (result.finish.kind !== 'error') throw new Error('expected an error finish')
+    expect(result.finish.failure.code).toBe('TRANSPORT')
+    // 端点之外还要有底层原因：`fetch failed` 每次都是这一句，而它背后是拒绝连接、DNS
+    // 还是 TLS，决定了下一步该改什么。
+    expect(result.finish.failure.message).toMatch(/^DeepSeek API request to http:\/\/127\.0\.0\.1:1 failed: .+$/)
   })
 
   it('classifies an aborted request as an aborted finish', async () => {
@@ -577,7 +576,23 @@ describe('DeepSeekAdapter against a mock server', () => {
     expect(result.finish.kind).toBe('error')
     if (result.finish.kind !== 'error') throw new Error('expected an error finish')
     expect(result.finish.failure.code).toBe('TRANSPORT')
-    expect(result.finish.failure.message).toMatch(/^DeepSeek API stream from .* failed$/)
+    // 流在半路断掉时必须说出"怎么断的"：端点 + 底层原因（这一例是提前关掉的应答体）。
+    expect(result.finish.failure.message).toMatch(/^DeepSeek API stream from .* failed: .+$/)
+  })
+
+  it('carries the upstream request id when the stream dies after the headers arrived', async () => {
+    const server = await mockServer([{
+      kind: 'close-early',
+      events: ['{"choices":[{"delta":{"content":"par"}}]}'],
+      headers: { 'x-request-id': 'req-stream-1' },
+    }])
+    const ctx = await harness(server.url)
+    const result = await assemble(ctx, { model: 'deepseek-v4-flash', messages: [] })
+    expect(result.finish.kind).toBe('error')
+    if (result.finish.kind !== 'error') throw new Error('expected an error finish')
+    // 应答头是这次请求里唯一带请求号的地方，而流是在头之后才断的：留着它，
+    // 报障时才能让上游查到具体是哪一次请求。
+    expect(result.finish.failure.requestId).toBe('req-stream-1')
   })
 
   it('aborts mid-stream via the request signal', async () => {
