@@ -4,6 +4,7 @@
   "description": "严格模式：主要分组都关掉 additionalProperties，拼错的键在 helm template/lint 阶段就报错，而不是静默变成空值。",
   "type": "object",
   "required": [
+    "namespace",
     "names",
     "serviceAccount",
     "image",
@@ -26,7 +27,8 @@
   "properties": {
     "namespace": {
       "type": "string",
-      "description": "目标命名空间；留空跟随 helm 的 -n/--namespace（推荐）。对应站点 env 的 NS_DSH"
+      "description": "目标命名空间（每个环境不同，由站点 values 提供；对应站点 env 的 NS_DSH）",
+      "minLength": 1
     },
     "releaseVersion": {
       "type": "string",

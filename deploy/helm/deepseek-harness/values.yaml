@@ -16,7 +16,7 @@
 
 # 目标命名空间。留空 = 跟随 helm 的 -n/--namespace（推荐）。沙箱 Pod 也落在这里
 # （Role 是命名空间级的）。
-namespace: ""
+namespace: dsh
 
 # 写进 app.kubernetes.io/version；留空用 Chart.appVersion。
 releaseVersion: ""
