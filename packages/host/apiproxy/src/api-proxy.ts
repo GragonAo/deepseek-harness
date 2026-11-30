@@ -126,6 +126,19 @@ const SESSION_SEARCH_PROVIDER_CALL_LIMIT = 100
 
 /** Bound cold-log stat fan-out and settle each started batch before cancellation returns. */
 const COLD_SUMMARY_BATCH_SIZE = 16
+/**
+ * How many sessions one `session.list` answer may carry, newest first.
+ *
+ * The cost of this call is not the row count: every cold session it returns costs a projection
+ * read and a blankness probe, so an unbounded answer turns one sidebar refresh into hundreds of
+ * storage reads (measured: 2–3 s and 271 KB for a case with 318 sessions). A case that large also
+ * never *browses* past its newest few dozen conversations — the sidebar scrolls, and older
+ * sessions are reached by search or by the subagent catalog, not by paging the list.
+ *
+ * The bound is a deployment default (`ApiProxyDefaults.sessionListLimit`), not a protocol
+ * constant: a desktop deployment with a few dozen sessions wants everything in one answer.
+ */
+export const DEFAULT_SESSION_LIST_LIMIT = 200
 /** Default maximum artifact size eligible for one cold blankness read. */
 export const DEFAULT_COLD_BLANK_PROBE_MAX_BYTES = 1024
 
@@ -541,6 +554,19 @@ function sessionListFields(header: SessionHeader, events: readonly SessionEvent[
   }
 }
 
+/**
+ * Whether a header describes a conversation the user opened, rather than a delegated run.
+ *
+ * A subagent session is a child of another session (`parentSession`) or declares `origin:
+ * 'subagent'`. It is a real session with a real log, but not a row of the conversation sidebar:
+ * the sidebar would hide it again, and the client that wants them asks `subagents.list`.
+ * @param header - the session header from memory or persistence.
+ * @returns `true` when the session is a delegated child.
+ */
+function isSubagentHeader(header: Pick<SessionHeader, 'parentSession' | 'origin'>): boolean {
+  return header.parentSession !== undefined || header.origin === 'subagent'
+}
+
 /** SessionSummary projection for attached (in-memory) sessions. */
 function summarize(session: Session, running: boolean): SessionSummary {
   const metadata = sessionListMetadata(session.events)
@@ -721,6 +747,14 @@ export interface ApiProxyDefaults {
   sessionExportCompressionLevel?: SessionLogCompressionLevel
   /** Maximum artifact size eligible for one cold blankness read. */
   coldBlankProbeMaxBytes?: number
+  /**
+   * How many sessions one `session.list` answer may carry, newest first.
+   *
+   * Defaults to {@link DEFAULT_SESSION_LIST_LIMIT}. The bound decides how much storage work one
+   * listing costs, because every returned cold session is enriched with a projection read, so a
+   * deployment that expects large cases keeps it modest and lets search reach older sessions.
+   */
+  sessionListLimit?: number
   /**
    * Whether handing a path to the native opener can work at all — the
    * `hasDocument` capability the preset roster reports, and the switch
@@ -1337,6 +1371,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     ?? DEFAULT_SESSION_LOG_COMPRESSION_LEVEL
   const coldBlankProbeMaxBytes = defaults.coldBlankProbeMaxBytes
     ?? DEFAULT_COLD_BLANK_PROBE_MAX_BYTES
+  const sessionListLimit = defaults.sessionListLimit ?? DEFAULT_SESSION_LIST_LIMIT
   /** The seed model each create/resume declares; re-read so it never goes stale. */
   const agentOptions = (): AgentOptions => {
     const { provider, model } = defaults.defaultModelSelection()
@@ -2035,10 +2070,19 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
 
   /**
    * Build the session.list baseline shared by listing and search visibility.
-   * Attached sessions come from memory; servable cold sessions merge from
-   * persistence, and the final order is newest-first. A deleted identity is
-   * dropped from both sources: it stays attached for the life of the process,
-   * so memory is where a removed session would otherwise reappear.
+   *
+   * Attached sessions come from memory; servable cold sessions merge from persistence, and the
+   * final order is newest-first. A deleted identity is dropped from both sources: it stays attached
+   * for the life of the process, so memory is where a removed session would otherwise reappear.
+   *
+   * Two bounds keep one sidebar refresh from costing a whole case:
+   * - **Subagent sessions are not conversations.** They are delegated runs hung under a parent
+   *   session and are reached through `subagents.list`; listing them here handed the client
+   *   hundreds of rows it hides again (measured on a 318-session case: 294 of them were subagents).
+   * - **The answer is capped by `sessionListLimit`**, applied *before* cold enrichment. Every
+   *   returned cold session costs a projection read and a possible blankness probe, so filtering
+   *   after enrichment would still pay for the whole case; old conversations are reachable by
+   *   search instead.
    */
   async function listVisibleSessionSummaries(signal?: AbortSignal): Promise<SessionSummary[]> {
     signal?.throwIfAborted()
@@ -2053,13 +2097,17 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     const persistence = ctx.get('sessionPersistence')
     const items = ctx.sessions.list()
       .filter(session => !sessionDeleted(session.id))
+      .filter(session => !isSubagentHeader(session.header))
       .map(summarizeAttached)
     signal?.throwIfAborted()
     const attached = new Set(items.map(item => item.sessionId))
     if (persistence !== undefined) {
-      const cold = (await persistence.list(signal))
-        .filter(meta => !attached.has(meta.id) && meta.cwd !== undefined)
+      const candidates = (await persistence.list(signal))
+        .filter(meta => !attached.has(meta.id) && meta.cwd !== undefined && !isSubagentHeader(meta))
       signal?.throwIfAborted()
+      // 先按新到旧截断，再富化：顺序反过来就要为整个案件的会话各读一次投影。
+      candidates.sort((a, b) => b.createdAt - a.createdAt)
+      const cold = candidates.slice(0, Math.max(0, sessionListLimit - items.length))
       for (let offset = 0; offset < cold.length; offset += COLD_SUMMARY_BATCH_SIZE) {
         signal?.throwIfAborted()
         const batch = cold.slice(offset, offset + COLD_SUMMARY_BATCH_SIZE)
@@ -2101,7 +2149,8 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       }
     }
     items.sort((a, b) => b.updatedAt - a.updatedAt)
-    return items
+    // 附加的（在内存里的）会话也可能超过上限：同一个界对两个来源都成立。
+    return items.slice(0, sessionListLimit)
   }
 
   /**

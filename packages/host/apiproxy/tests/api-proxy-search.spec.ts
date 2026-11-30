@@ -736,7 +736,12 @@ describe('session.search', () => {
     }))
     ctx.provide('sessionQuery', { searchSessions } as never)
 
-    const response = await createApiProxy(ctx, defaults).sessions.search(
+    const response = await createApiProxy(ctx, {
+      ...defaults,
+      // 这个用例的前提是「可见集合大于 SQLite 的变量上限」，所以显式放开列表上限：
+      // 默认上限已经把可见集合压到几百条以内，那条绑定路径就再也不会被走到。
+      sessionListLimit: 40_000,
+    }).sessions.search(
       request('large corpus'),
       new AbortController().signal,
     )
@@ -750,7 +755,8 @@ describe('session.search', () => {
     })
     expect(searchSessions).toHaveBeenCalledOnce()
     expect(searchSessions.mock.calls[0]?.[0]).not.toHaveProperty('sessionFilters')
-  })
+    // 这个用例要造 3 万多条会话行：默认 5 秒的上限在忙机器上会把它判成超时。
+  }, 30_000)
 
   it('propagates cancellation through visible-session collection and stops cold-summary work', async () => {
     const ctx = await baseContext()

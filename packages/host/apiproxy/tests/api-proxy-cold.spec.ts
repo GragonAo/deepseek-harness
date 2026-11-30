@@ -117,12 +117,9 @@ describe('sessions.list cold merge', () => {
     expect(byId['large-unknown']).toMatchObject({ blank: false, updatedAt: 300 })
     // false is monotonic, so this row skips stat/read and keeps cached recency.
     expect(byId['cached-nonblank']).toMatchObject({ blank: false, updatedAt: 1000 })
-    expect(byId['locationless']).toMatchObject({
-      blank: false,
-      updatedAt: 500,
-      parentSessionId: 'session-parent',
-      origin: 'subagent',
-    })
+    // 子代理会话不是侧栏里的一条对话：它们挂在父会话下面、由 `subagents.list` 提供，
+    // 所以这条带 `parentSession`/`origin` 的行不会出现在列表里。
+    expect(byId['locationless']).toBeUndefined()
     expect(byId['vanished']).toMatchObject({ blank: false, updatedAt: 600 })
     expect(byId['read-failure']).toMatchObject({ blank: false, updatedAt: 700 })
     expect(readFrom).toHaveBeenCalledTimes(3)
@@ -131,6 +128,40 @@ describe('sessions.list cold merge', () => {
       sid('small-conversation'),
       sid('read-failure'),
     ]))
+  })
+
+  it('caps the answer before enriching, so a large case costs the limit, not the case', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(UserQuestionService)
+    const root = mkdtempSync(join(tmpdir(), 'dsh-cap-'))
+    // 6 条冷会话，上限 2：只有最新的两条该被富化（每条富化都要读一次投影/日志）。
+    const metas = Array.from({ length: 6 }, (_, index) => header(`cold-${index}`, 100 + index))
+    const readFrom = vi.fn(async (id: SessionId) => {
+      const meta = metas.find(item => item.id === id)
+      if (meta === undefined) throw new Error('unexpected read')
+      return { meta, events: [{ type: 'session/end-seed', seq: 0, time: 1, data: {} }] as SessionEvent[] }
+    })
+    const locate = vi.fn((meta: SessionHeader) => ({ kind: 'jsonl' as const, path: join(root, `${meta.id}.log`) }))
+    ctx.provide('sessionPersistence', {
+      isDeleted: () => false,
+      list: () => Promise.resolve(metas),
+      locate,
+      readFrom,
+    } as never)
+    ctx.provide('sessionProjectionCache', { cachedSnapshot: () => Promise.resolve(undefined) } as never)
+    const api = createApiProxy(ctx, {
+      defaultModelSelection: () => ({ provider: 'p', model: 'm' }),
+      cwd: '/tmp',
+      sessionListLimit: 2,
+    })
+
+    const response = await api.sessions.list(request({}))
+    expect(response.result.ok).toBe(true)
+    if (!response.result.ok) throw new Error('unreachable')
+    expect(response.result.value.items.map(item => item.sessionId)).toEqual(['cold-5', 'cold-4'])
+    // 关键断言：被截掉的那些**没有被读过**。先富化再截断会让一次列表刷新付出与案件规模成正比的存储读。
+    expect(locate).toHaveBeenCalledTimes(2)
   })
 
   it('re-derives the projection baseline for a cold row no cache can serve, so the title survives a refresh', async () => {

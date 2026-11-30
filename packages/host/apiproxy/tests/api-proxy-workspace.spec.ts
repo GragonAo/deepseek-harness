@@ -459,8 +459,10 @@ describe('Host Workspace increments', () => {
         origin: 'subagent',
       },
     })
-    expect(expectOk(await api.sessions.list(request({}))).items).toContainEqual(
-      expect.objectContaining({ sessionId: childId, origin: 'subagent' }),
+    expect(expectOk(await api.sessions.list(request({}))).items).not.toContainEqual(
+      // 子代理会话不出现在列表里：它在 `host/session-added` 帧里带着 parent/origin 出现，
+      // 客户端要它们时走 `subagents.list` —— 一次侧栏刷新不该把几百条被隐藏的行也拉回来。
+      expect.objectContaining({ sessionId: childId }),
     )
     abort.abort()
   })
