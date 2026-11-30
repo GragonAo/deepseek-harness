@@ -1,5 +1,5 @@
 {{- $missing := include "dsh.missingRequired" . -}}
-deepseek-harness 已部署到 {{ include "dsh.namespace" . }}：Deployment/{{ .Values.names.tenantHost }}（1 副本，{{ .Values.strategy.type }}）、
+deepseek-harness 已部署到 {{ .Values.namespace }}：Deployment/{{ .Values.names.tenantHost }}（1 副本，{{ .Values.strategy.type }}）、
 Service/{{ .Values.names.tenantService }}（{{ .Values.service.tenant.type }}{{ if and (eq .Values.service.tenant.type "NodePort") .Values.service.tenant.nodePort }}:{{ .Values.service.tenant.nodePort }}{{ end }}）、
 {{- if .Values.persistence.workspace.enabled }}
 PVC/{{ .Values.persistence.workspace.name }}（{{ .Values.persistence.workspace.size }} {{ .Values.persistence.workspace.accessMode }}）、
@@ -15,7 +15,7 @@ RBAC {{ .Values.serviceAccount.name }}（沙箱 Pod 的 create/delete + pods/exe
 {{- range (splitList "、" $missing) }}
    · {{ . }}
 {{- end }}
-   补法：helm upgrade {{ .Release.Name }} {{ .Chart.Name }} -n {{ include "dsh.namespace" . }} --reuse-values \
+   补法：helm upgrade {{ .Release.Name }} {{ .Chart.Name }} -n {{ .Values.namespace }} --reuse-values \
      -f values/harness.yaml -f values/secrets-harness.yaml
    渲染期就拒绝空值：values 里写 validation.failOnMissing: true
 {{- end }}
@@ -27,11 +27,11 @@ RBAC {{ .Values.serviceAccount.name }}（沙箱 Pod 的 create/delete + pods/exe
 
 装完核对：
   1) PostgreSQL 先可用（{{ .Values.middleware.database.host }}:{{ .Values.middleware.database.port }}，库 {{ .Values.middleware.database.name }}）；
-     起不来先看 kubectl -n {{ include "dsh.namespace" . }} get endpoints {{ .Values.middleware.database.host }}
+     起不来先看 kubectl -n {{ .Values.namespace }} get endpoints {{ .Values.middleware.database.host }}
   2) 工作区卷要有 .dsh/{tools,users,tenants,archive}；资产卷 {{ .Values.persistence.assets.name }} 的
      {{ .Values.persistence.assets.mountPath }}/pyenv 要有 Python 运行时（chart 只建 PVC，内容由资产 zip 灌）
   3) dnsConfig.ndots 必须是字符串 "1"（当前 {{ .Values.dnsConfig.ndots }}）—— 改成 5 会「提问转圈不回复」且日志无错
-  状态：kubectl -n {{ include "dsh.namespace" . }} rollout status deploy/{{ .Values.names.tenantHost }}
+  状态：kubectl -n {{ .Values.namespace }} rollout status deploy/{{ .Values.names.tenantHost }}
 
 Secret：{{ .Values.secrets.tenant.existingSecret }}（envFrom：DSH_TENANT_OIDC_SECRET / NEWAPI_API_KEY /
 DSH_OBJECT_ACCESS_KEY / DSH_OBJECT_SECRET_KEY）、{{ .Values.secrets.llm.existingSecret }}（{{ .Values.secrets.llm.key }}）、

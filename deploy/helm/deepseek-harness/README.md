@@ -22,11 +22,11 @@ DSH 多租户宿主：一个 Deployment（`dsh-tenant-host`）、一个 Service�
 
 | 依赖 | 要求 |
 |---|---|
-| 命名空间 | `namespace` 留空即跟随 `-n/--namespace`（推荐）；宿主与沙箱同 ns（Role 是命名空间级的） |
+| 命名空间 | 默认 `dsh`；宿主与沙箱同 ns（Role 是命名空间级的） |
 | PostgreSQL | `middleware.database.*` 指向的库先可用 |
 | 工作区 PVC | `persistence.workspace.enabled=true` 时由 chart 建，StorageClass 要支持 `ReadWriteMany`（默认 `rook-cephfs`）；chart 只建 PVC，目录要自己备：`.dsh/{tools,users,tenants,archive}` |
 | 资产 PVC | `persistence.assets.enabled=true`（默认）时 `persistence.assets.name` 那块 RWX PVC 必须先存在，整块**只读**挂 `/opt/assets`，卷根下要有 `pyenv/`、`fonts/`。系统层默认不在卷里（落每套环境自己的 `/opt/dsh/.dsh/system`，启动时自建） |
-| 镜像 | `image.tag`（如 `ai-icac-dsh-v1.0.23`），**留空回退 `Chart.appVersion`**（发版时程序侧已对齐，运维一般不用写）；`image.tenantTag` 只覆盖宿主镜像 |
+| 镜像 | `image.tag`（如 `ai-icac-dsh-v1.0.23`），留空回退 `Chart.appVersion`；`image.tenantTag` 只覆盖宿主镜像 |
 | Secret | 见下 |
 
 | Secret | 键 | 谁创建 |
@@ -44,10 +44,10 @@ DSH 多租户宿主：一个 Deployment（`dsh-tenant-host`）、一个 Service�
 helm template deepseek-harness ./deploy/helm/deepseek-harness -n dsh
 
 helm upgrade --install deepseek-harness ./deploy/helm/deepseek-harness -n dsh --create-namespace \
-  -f deploy/values/site-<站点>.yaml \
+  --set image.tag=ai-icac-dsh-v1.0.23 \
   --set middleware.database.password='<PG 密码>' \
+  --set dependencies.dshPublicBaseUrl=http://<站点地址>:<端口> \
   --timeout 10m
-# 回滚或单独钉版本时才需要：--set image.tag=ai-icac-dsh-v1.0.23
 ```
 
 **必填 3 项**：`middleware.database.password`、`dependencies.dshPublicBaseUrl`、`config.cephRgwEndpoint`。

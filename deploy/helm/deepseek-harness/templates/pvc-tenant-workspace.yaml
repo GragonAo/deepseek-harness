@@ -3,7 +3,7 @@ apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: {{ .Values.persistence.workspace.name }}
-  namespace: {{ include "dsh.namespace" . }}
+  namespace: {{ .Values.namespace }}
   labels:
     {{- include "dsh.labels" (dict "root" . "component" .Values.names.tenantHost) | nindent 4 }}
   {{- if .Values.persistence.workspace.keepOnDelete }}

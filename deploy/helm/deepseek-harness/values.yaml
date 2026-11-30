@@ -1,21 +1,16 @@
 # =============================================================================
 # deepseek-harness —— 租户宿主 chart
 #
-# 这是【内层 values】（程序维护，随 chart 版本一起发布）：镜像仓库、端口、资源、
-# 探针、卷、沙箱预算、租户配置正文（files/tenant-config.yaml）都在这里定好。
-# 发版只改 Chart.yaml 的 version + appVersion —— 镜像 tag 留空就跟着 appVersion 走。
-#
-# 【外层 values】= deploy/values/site.example.yaml（helm -f 传进来，运维维护），
-# 只放「换环境必然要变」的值：命名空间、PG 连接与口令、存储类、对外地址、
-# 租户默认模型（各环境接的通道不同）、跨仓地址。
+# 默认值来源：130/171 两个站点的基线取值，已收进本文件。
+# 站点差异不由本文件承担：目标机的 values 文件会覆盖下面这些路径
+# （键名即 values 路径，清单见 README「站点注入键」）。
 #
 # 空值不等于失败：不带任何 -f / --set 也能 helm template 与 helm lint 通过
 # （helm-standard.md §三-1），缺项由 NOTES.txt 在装完后点名。
 # 想在渲染期就拒绝空值，加 --set validation.failOnMissing=true。
 # =============================================================================
 
-# 目标命名空间。留空 = 跟随 helm 的 -n/--namespace（推荐）。沙箱 Pod 也落在这里
-# （Role 是命名空间级的）。
+# 目标命名空间。原清单里所有对象都在 NS_DSH；沙箱 Pod 也落在这里（Role 是命名空间级的）。
 namespace: dsh
 
 # 写进 app.kubernetes.io/version；留空用 Chart.appVersion。

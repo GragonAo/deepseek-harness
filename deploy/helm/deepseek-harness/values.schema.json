@@ -27,8 +27,8 @@
   "properties": {
     "namespace": {
       "type": "string",
-      "description": "目标命名空间（每个环境不同，由站点 values 提供；对应站点 env 的 NS_DSH）",
-      "minLength": 1
+      "minLength": 1,
+      "description": "目标命名空间；对应站点 env 的 NS_DSH"
     },
     "releaseVersion": {
       "type": "string",
