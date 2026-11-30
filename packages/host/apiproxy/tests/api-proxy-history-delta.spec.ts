@@ -56,7 +56,9 @@ function transcript(count: number, id = 'session-delta'): { meta: SessionHeader;
         time: seq,
         data: { content: [{ type: 'text', text: `answer ${String(seq)}` }] },
         surfaceOp: 'append',
-      } as SessionEvent)
+        // 这条夹具只喂给按 seq 做增量的读取路径，`data` 的形状与真实消息无关。写成
+        // `as SessionEvent` 会被 tsc 判为「两边都不够像」；这里要的只是 seq 算术。
+      } as unknown as SessionEvent)
       continue
     }
     events.push({
