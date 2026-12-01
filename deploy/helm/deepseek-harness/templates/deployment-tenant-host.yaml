@@ -3,7 +3,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ $c }}
-  namespace: {{ .Values.namespace }}
+  namespace: {{ include "dsh.namespace" . }}
   labels:
     {{- include "dsh.labels" (dict "root" . "component" $c) | nindent 4 }}
 spec:

@@ -12,6 +12,14 @@ dsh-tenant-host 是 Service 的 selector 值，Deployment.spec.selector 不可�
 {{- end -}}
 
 {{/*
+目标命名空间：values.namespace 留空就跟随 helm 的 -n/--namespace。
+files/tenant-config.yaml 里也用它（那里是 tpl 渲染，上下文同为 root）。
+*/}}
+{{- define "dsh.namespace" -}}
+{{- default .Release.Namespace .Values.namespace -}}
+{{- end -}}
+
+{{/*
 标准标签。
 用法：{{ include "dsh.labels" (dict "root" . "component" .Values.names.tenantHost) }}
 

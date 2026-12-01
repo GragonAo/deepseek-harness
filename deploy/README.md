@@ -7,17 +7,27 @@ deploy/helm/deepseek-harness/   chart（唯一部署来源）
 deploy/values/site.example.yaml 站点取值样例
 ```
 
+## 两层 values
+
+| 层 | 文件 | 谁维护 | 放什么 |
+|---|---|---|---|
+| 内层 | `deploy/helm/deepseek-harness/values.yaml` | **程序**（随 chart 版本发布） | 镜像仓库、端口、资源、探针、卷、沙箱预算、租户配置正文模板、`image.tag` 留空跟随 `Chart.appVersion` |
+| 外层 | `deploy/values/site.example.yaml`（复制成 `site-<站点>.yaml`） | **运维**（`helm -f`） | 命名空间（可留空跟 `-n`）、PG 连接与口令、存储类、对外地址、租户默认模型（各环境接的通道不同） |
+
+内层的默认值外层都可以不写，写了才算覆盖。`site-*.yaml` 已被 `.gitignore` 排除，
+`site.example.yaml` 入库当模板。
+
 ## 前置依赖
 
 | 依赖 | 要求 |
 | --- | --- |
-| 命名空间 | `dsh`（`namespace` 值，沙箱 Pod 也落在这里，Role 是命名空间级的） |
+| 命名空间 | `namespace` 留空即跟随 `-n`（推荐），沙箱 Pod 也落在这个 ns（Role 是命名空间级的） |
 | PostgreSQL | 同命名空间可达，默认 `dsh-pg:5432`，库/用户 `dsh`；或置 `middleware.database.provision.create=true` 由 chart 建 `dsh-pg` + PVC `dsh-pgdata` |
 | 工作区 PVC | 必须支持 `ReadWriteMany`（默认存储类 `rook-cephfs`，30Gi）；PVC 里的目录树不随 chart 创建：`.dsh/tools`、`.dsh/users`、`.dsh/tenants`、`.dsh/archive` |
 | 资产 PVC | `persistence.assets.name`（默认 `shared-assets`，由中间件发布建在 `dsh` 命名空间）整块**只读**挂在 `persistence.assets.mountPath`（默认 `/opt/assets`）：卷里放 Python 运行时、系统层与字体（参考布局 `pyenv/`、`system/`、`fonts/`）。卷内布局由程序配置（`files/tenant-config.yaml` 的 `pythonRoot` / `systemRoot`）解释，chart 不切子目录。唯一可写例外是宿主的 `<mountPath>/system/skills`——平台启用系统技战法时往那里装技能。置 `persistence.assets.enabled=false` 则运行时与系统层退回工作区 PVC |
 | Secret `dsh-llm-secret` | 键 `DEEPSEEK_API_KEY`（chart 不建，置 `secrets.llm.create=true` 时才建） |
 | Secret `dsh-tenant-secret` | 键 `DSH_TENANT_OIDC_SECRET`、`NEWAPI_API_KEY`、`DSH_OBJECT_ACCESS_KEY`、`DSH_OBJECT_SECRET_KEY`（整份 `envFrom` 注入） |
-| 镜像 tag | `image.tag`，形如 `ai-icac-dsh-v1.0.23`；留空回退 `Chart.appVersion` |
+| 镜像 tag | `image.tag`，形如 `ai-icac-dsh-v1.0.23`；**留空回退 `Chart.appVersion`**（发版时程序侧已对齐，运维一般不用写）。宿主与沙箱分开升级时用 `image.tenantTag` |
 | 对象存储 | `config.cephRgwEndpoint`，桶 `dsh-public` 需开放匿名只读 |
 
 ## 安装

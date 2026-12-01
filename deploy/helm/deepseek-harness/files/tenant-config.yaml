@@ -59,7 +59,7 @@ tools:
 {{- $systemRoot := ternary (printf "%s/system" $assets.mountPath) "/opt/dsh/.dsh/system" $systemRootInVolume }}
 sandbox:
   backend: k8s
-  namespace: {{ .Values.namespace }}
+  namespace: {{ include "dsh.namespace" . }}
   image: {{ .Values.image.toolExec }}:{{ .Values.image.tag | default .Chart.AppVersion }}
   imagePullPolicy: {{ .Values.image.pullPolicy }}
   workspaceClaim: {{ .Values.persistence.workspace.name }}
