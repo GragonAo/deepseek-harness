@@ -158,7 +158,13 @@ secrets:
     create: false
     data: {}
   tenant:
-    # 其余凭据整份以 envFrom 注入。
+    # 其余凭据整份以 envFrom 注入。create=true 时下列键必填，缺空值渲染期直接失败：
+    #   DEEPSEEK_API_KEY        模型通道 key（llm 默认走它）
+    #   NEWAPI_API_KEY          NEWAPI 网关 key
+    #   DSH_OBJECT_ACCESS_KEY   对象存储 access key
+    #   DSH_OBJECT_SECRET_KEY   对象存储 secret key
+    #   DSH_TENANT_OIDC_SECRET  租户 OIDC 密钥
+    # 这些值每个环境都不同，由站点 values 提供，不进仓库。
     existingSecret: dsh-tenant-secret
     create: false
     data: {}

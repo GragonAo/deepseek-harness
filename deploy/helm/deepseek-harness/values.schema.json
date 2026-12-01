@@ -336,7 +336,12 @@
               "type": "boolean"
             },
             "data": {
-              "type": "object"
+              "type": "object",
+              "description": "create=true 时必填：DEEPSEEK_API_KEY / NEWAPI_API_KEY / DSH_OBJECT_ACCESS_KEY / DSH_OBJECT_SECRET_KEY / DSH_TENANT_OIDC_SECRET（每环境不同，由站点 values 提供）",
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1
+              }
             }
           }
         },
