@@ -129,11 +129,11 @@ kubectl -n dsh describe pod -l app=dsh-tenant-host
 
 | 键 | 用途 |
 |---|---|
-| `DEEPSEEK_API_KEY` | 模型通道 key |
-| `NEWAPI_API_KEY` | NEWAPI 网关 key |
-| `DSH_OBJECT_ACCESS_KEY` | 对象存储 access key |
-| `DSH_OBJECT_SECRET_KEY` | 对象存储 secret key |
-| `DSH_TENANT_OIDC_SECRET` | 租户 OIDC 密钥 |
+| `DEEPSEEK_API_KEY` | 模型通道 key（**必填非空**） |
+| `NEWAPI_API_KEY` | NEWAPI 网关 key（可为空） |
+| `DSH_OBJECT_ACCESS_KEY` | 对象存储 access key（可为空） |
+| `DSH_OBJECT_SECRET_KEY` | 对象存储 secret key（可为空） |
+| `DSH_TENANT_OIDC_SECRET` | 租户 OIDC 密钥（可为空） |
 
 这些值每个环境都不同，只写在站点 values 里，不进仓库。`secrets.llm.key` 与
 `skillIngest.key` 同理由站点注入；`skillIngest` 缺席时 `tool-skill-publish` 拒绝启动（设计如此）。

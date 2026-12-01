@@ -164,7 +164,7 @@ secrets:
     #   DSH_OBJECT_ACCESS_KEY   对象存储 access key
     #   DSH_OBJECT_SECRET_KEY   对象存储 secret key
     #   DSH_TENANT_OIDC_SECRET  租户 OIDC 密钥
-    # 这些值每个环境都不同，由站点 values 提供，不进仓库。
+    # 这些值每个环境都不同，由站点 values 提供，不进仓库；未启用的能力可给空串。
     existingSecret: dsh-tenant-secret
     create: false
     data: {}
