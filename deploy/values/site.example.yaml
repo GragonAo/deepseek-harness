@@ -1,98 +1,65 @@
-# ============================================================
-# deepseek-harness 站点取值（外层 values，运维维护）
+# 站点 values 示例（外挂 values）
 #
-# 用法：
-#   cp deploy/values/site.example.yaml deploy/values/site-130.yaml
-#   helm upgrade --install deepseek-harness ./deploy/helm/deepseek-harness -n dsh \
-#     --create-namespace -f deploy/values/site-130.yaml \
-#     --set middleware.database.password=<PG 密码> \
-#     --set tenantConfig.model.baseUrl=<模型通道> --set tenantConfig.model.id=<模型 ID> \
-#     --set tenantConfig.model.name=<展示名>
+# 用法：新环境把本文件拷到部署机的 values 目录（例如 /opt/icac-ai-test/helm/values/
+# deepseek-harness.yaml），把标了 TODO 的值换成本环境真实值，然后用
+#   ./helm-deploy.sh deepseek-harness
+# 部署。仓库里的 values.yaml 是开发维护的默认值，不要在这里改结构、只填环境差异。
 #
-# 真实文件已被 .gitignore 排除（site-*.yaml），不要提交。
-#
-# ------------------------------------------------------------
-# 这个文件只放「换环境必然要变」的值。镜像、端口、资源、探针、卷、沙箱预算、
-# 租户配置正文模板都在内层 deploy/helm/deepseek-harness/values.yaml 里，
-# 随 chart 版本一起发布 —— 不要在这里抄一份。
-#
-# 本 chart 带 values.schema.json 强校验，下面 3 个空值不填，helm 会在渲染前直接报错
-# （不是等 Pod 起来才炸）：
-#     middleware.database.host
-#     tenantConfig.model.baseUrl / id / name
-# 有意为之 —— 宁可装之前失败，也别装完才发现连不上。
-# ============================================================
+# 本文件**不含任何真值**：密钥与口令一律留空，缺传时 chart 会直接渲染失败或运行时暴露，
+# 而不是悄悄用某个默认值。
 
-# --- 命名空间 -----------------------------------------------------
-# 不写也行：留空跟随 helm 的 -n/--namespace（推荐）。独立部署通常用自己的 ns（dsh），
-# 与 jeecg 混布时才和业务同 ns；改这里要同步改 Nacos 的 DSH_TENANT_HOST。
-# namespace: dsh
-
-# --- 站点 ---------------------------------------------------------
-# 对外 IP 或域名，不含协议。只用于 NOTES 里的可点地址。
+# deepseek-harness 站点取值（唯一一份：镜像、数据库、依赖地址、真密钥）
+namespace: dsh-test
 site:
-  host: ""            # 例：192.168.138.130
-
-# --- 数据库 -------------------------------------------------------
-# 默认只接线、不建库。要本 chart 自建 dsh-pg（含 PVC dsh-pgdata）：
-#   middleware.database.provision.create: true，并 --set middleware.database.password
+image:
+  tag: ai-icac-dsh-test-20261130d
+  tenantTag: ai-icac-dsh-test-20261130d
 middleware:
   database:
-    host: ""            # 例：dsh-pg（与宿主同 ns 用短名；跨 ns 写 <svc>.<ns>.svc.cluster.local）
-    port: 5432
-    name: dsh           # 库名；自建时会自动创建
-    user: dsh
-    # password 用 --set 传，别写这里
-    # provision:
-    #   create: true
-    #   storageClass: rook-ceph-block      # 集群事实，自建时才需要
-
-# --- 存储（集群事实）----------------------------------------------
-# 工作区卷必须 ReadWriteMany（同一租户的多个沙箱 Pod 同时挂），
-# 只支持 RWO 的存储类（如 rook-ceph-block）不能用，要换成 rook-cephfs。
+    host: dsh-pg
+    password: ""          # TODO 新环境填真实值（本文件是示例，不含真值）
+    provision:
+      create: false
+dependencies:
+  dshPublicBaseUrl: http://dsh-tenant.dsh-test.svc.cluster.local:8788
+  mcpServerBaseUrl: http://jeecg-boot-mcp-server.jeecg-test.svc.cluster.local:19830
+  skillIngestUrl: http://jeecg-boot-system.jeecg-test.svc.cluster.local:8080/jeecg-boot/dsh/inner/skill/ingest
+service:
+  tenant:
+    type: NodePort
+    nodePort: 31788
+secrets:
+  llm:
+    existingSecret: ""          # TODO 新环境填真实值（本文件是示例，不含真值）
+    key: DEEPSEEK_API_KEY
+    create: false
+  tenant:
+    create: true
+    data:
+      DEEPSEEK_API_KEY: ""          # TODO 新环境填真实值（本文件是示例，不含真值）
+      DSH_OBJECT_ACCESS_KEY: ""          # TODO 新环境填真实值（本文件是示例，不含真值）
+      DSH_OBJECT_SECRET_KEY: ""          # TODO 新环境填真实值（本文件是示例，不含真值）
+      DSH_TENANT_OIDC_SECRET: ""          # TODO 新环境填真实值（本文件是示例，不含真值）
+      NEWAPI_API_KEY: ""          # TODO 新环境填真实值（本文件是示例，不含真值）
+  tenantConfig:
+    create: true
+    data: ''
+config:
+  tenantConfig:
+    volumeKind: secret
 persistence:
   workspace:
-    storageClass: rook-cephfs          # 例
-
-# --- 平台对接 -----------------------------------------------------
-config:
-  # 对象存储网关地址，供大文件上传下载（集群内地址）
-  cephRgwEndpoint: ""   # 例：http://rook-ceph-rgw-dsh-objectstore.rook-ceph.svc:80
-  tenantConfig:
-    # ！！独立部署必须设成 secret（configMap 是历史遗留，会把密钥写进 ConfigMap）
-    # ！！改这一行，不要只在命令行传 —— 记在文件里才不会被忘掉
-    volumeKind: secret
-
-# --- 租户默认模型（各环境接的通道不同，所以是站点参数）------------
-tenantConfig:
-  model:
-    provider: newapi
-    providerDisplayName: newapi
-    # 模型服务地址，必须能从集群内访问
-    baseUrl: ""
-    id: ""                  # 例：qwen3.8-flash
-    name: ""                # 展示名，例：Qwen3.8 Flash
-    # maxTokens / contextWindow 用内层默认值（8192 / 131072）；通道上限不同才写
-
-# --- 跨仓依赖 -----------------------------------------------------
-# 下面三项内层已给了集群内的合理默认值（jeecg 同集群、Service 名固定），
-# 只有「dsh 与 jeecg 不同集群」或「服务名改过」时才需要覆盖：
-dependencies:
-  # 浏览器可达的宿主地址，用于生成回链。形如 http://<SITE_HOST>:<NP_TENANT>
-  dshPublicBaseUrl: ""      # 例：http://192.168.138.130:30788
-  # mcpServerBaseUrl / skillIngestUrl 走内层默认值（jeecg 命名空间的固定 Service 名）
-
-# --- 镜像 ---------------------------------------------------------
-# 不写 = 跟随 Chart.yaml 的 appVersion（宿主与沙箱同一个 tag）。
-# 宿主与沙箱分开升级时：
-# image:
-#   tenantTag: ai-icac-dsh-v1.0.33
-
-# --- 密钥（全部用 --set 或 secrets-*.yaml 传，不写在这）------------
-# 需要时取消注释，改掉 Secret 名：
-# secrets:
-#   llm:
-#     existingSecret: dsh-llm-secret      # 里面放 NEWAPI_API_KEY / DEEPSEEK_API_KEY
-#     key: DEEPSEEK_API_KEY
-#   tenant:
-#     existingSecret: dsh-tenant-secret
+    enabled: true
+    name: dsh-workspace
+    accessMode: ReadWriteMany
+    size: 30Gi
+    storageClass: rook-cephfs
+    keepOnDelete: true
+  assets:
+    enabled: true
+    name: shared-assets
+    mountPath: /opt/assets
+skillIngest:
+  create: true
+  data:
+    token: ""          # TODO 新环境填真实值（本文件是示例，不含真值）
