@@ -39,6 +39,26 @@ export class PostgresSessionStore implements PersistenceBackend<never> {
   /** 分区与索引表的幂等物化；记忆化状态归它自己所有。 */
   private readonly schema: PostgresSchema
 
+  /**
+   * 读某租户某会话在 `afterSeq` 之后的事件（跨副本事件流读端用）。
+   *
+   * 与 `readFrom` 的区别：不需要 ambient (tenant, user) 作用域，也不带用户过滤——
+   * 调用方要的就是「发通知的那个分区里、这个会话的全部事件」。租户 id 到分区名的映射
+   * 与写入侧同一处实现（`tenantPartitionName`）。
+   * @param tenantId - 租户 ID。
+   * @param sessionId - 会话 ID。
+   * @param afterSeq - 水位（不含）。
+   * @returns 按 seq 升序的事件。
+   */
+  async readAfter(tenantId: string, sessionId: string, afterSeq: number): Promise<readonly SessionEvent[]> {
+    const schema = tenantPartitionName(TenantId(tenantId))
+    const rows = await this.executor.query(
+      `SELECT event FROM ${schema}.session_event WHERE id = $1 AND seq > $2 ORDER BY seq`,
+      [sessionId, afterSeq],
+    )
+    return rows.map(row => JSON.parse(String(row.event)) as SessionEvent)
+  }
+
   constructor(readonly executor: SqlExecutor) {
     this.schema = new PostgresSchema(executor)
   }
