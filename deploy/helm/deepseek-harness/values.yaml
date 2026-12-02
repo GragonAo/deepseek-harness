@@ -144,50 +144,32 @@ skillIngest:
   data: {}
 
 # -----------------------------------------------------------------------------
-# Secret
+# 凭据与配置：values 是唯一环境来源，本 chart 不建任何 Secret
 #
-# 默认都不由本 chart 创建：凭据在集群外手工建一次，跨仓共用一把，
-# 多个 chart 各建一份同名 Secret 会互相覆盖。例外是 tenantConfig（见下）。
+# Secret 只是 base64，和 ConfigMap 的可见性完全一样（kubectl 都读得到）；多一个对象就多一处
+# 维护点、多一条"改了 values 却被集群里那份盖住"的歧路。所以：
+#   凭据 → 直接渲染成容器 env（credentials.data，键名即环境变量名）；
+#   配置 → 直接渲染成 ConfigMap（见 templates/configmap-tenant-config.yaml）。
+# 站点只需要一份 values：改 key、换网关都只动那一个文件。
 # -----------------------------------------------------------------------------
-secrets:
-  llm:
-    # 宿主只从这份 Secret 显式注入一个 key（模型 API key）。
-    existingSecret: dsh-llm-secret
-    key: DEEPSEEK_API_KEY
-    # 单仓独立部署时置 true 并给 data（键名同上）。
-    create: false
-    data: {}
-  tenant:
-    # 其余凭据整份以 envFrom 注入。create=true 时下列键必填，缺空值渲染期直接失败：
-    #   DEEPSEEK_API_KEY        模型通道 key（llm 默认走它）
-    #   NEWAPI_API_KEY          NEWAPI 网关 key
-    #   DSH_OBJECT_ACCESS_KEY   对象存储 access key
-    #   DSH_OBJECT_SECRET_KEY   对象存储 secret key
-    #   DSH_TENANT_OIDC_SECRET  租户 OIDC 密钥
-    # 这些值每个环境都不同，由站点 values 提供，不进仓库；未启用的能力可给空串。
-    existingSecret: dsh-tenant-secret
-    create: false
-    # 凭据怎么进容器：
-    #   secret（默认）—— 渲染 Secret，再 envFrom 注入；
-    #   env          —— **不建 Secret**，把 secrets.tenant.data / secrets.llm.data 的值直接写成
-    #                   Deployment 的 env。两者可见性相同（Secret 只是 base64，kubectl 一样读得到），
-    #                   env 少一个对象、少一处维护点，改 key 只动一份 values。
-    # env 模式下 create 无意义（不渲染任何凭据 Secret）；tenantConfig 那份仍按自己的开关走。
-    mode: secret
-    data: {}
-  tenantConfig:
-    # 租户配置正文（tenant.config.yaml）挂在同名对象里。正文来自 files/tenant-config.yaml，
-    # 所以这一份默认由 chart 创建。
-    #
-    # ⚠ 生产置 create: false，并让 existingSecret 指向部署机维护的那份（名字自定，
-    #   本文档用 dsh-tenant-config-live）：
-    #     1) 正文里的 mcpServers 段要填真实 token，chart 每次 upgrade 都会用仓库里的
-    #        正文重渲染，把真 token 按占位内容覆盖回去；
-    #     2) 正文随版本演进新增必填段（如 plugins.tool-skill-publish.config.record），
-    #        老站点那份旧正文不会自己长出这些键，装载时会直接报 invalid config。
-    #   做法见 README「租户配置来源」。
-    existingSecret: dsh-tenant-config
-    create: true
+credentials:
+  # 键名就是容器里的环境变量名。未启用的能力给空串即可，但键要在（渲染期会点名）。
+  #   DEEPSEEK_API_KEY        官方 deepseek 通道 key
+  #   NEWAPI_API_KEY          网关通道 key（provider 名 newapi 推导出来的变量名）
+  #   DSH_OBJECT_ACCESS_KEY   对象存储 access key
+  #   DSH_OBJECT_SECRET_KEY   对象存储 secret key
+  #   DSH_TENANT_OIDC_SECRET  租户 OIDC 密钥（缺了表现为管理面调用 INVALID_TOKEN）
+  data:
+    DEEPSEEK_API_KEY: ''
+    NEWAPI_API_KEY: ''
+    DSH_OBJECT_ACCESS_KEY: ''
+    DSH_OBJECT_SECRET_KEY: ''
+    DSH_TENANT_OIDC_SECRET: ''
+  # 技能入库共享令牌（租户配置里 record.tokenEnv 只写变量名 DSH_SKILL_INGEST_TOKEN）。
+  # 为空时 tool-skill-publish 会拒绝启动 —— 这是它的设计：宁可起不来，也不要每次发布都失败。
+  skillIngestToken: ''
+  # 租户配置正文渲染成 ConfigMap，名字在下面（Deployment 按同名挂载）。
+  tenantConfigName: dsh-tenant-config
 
 # -----------------------------------------------------------------------------
 # Service

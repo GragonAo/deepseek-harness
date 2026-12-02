@@ -39,57 +39,21 @@ spec:
             - containerPort: {{ .Values.service.tenant.port }}
               name: {{ .Values.names.portName }}
               protocol: TCP
-          {{- /* 凭据怎么进容器由 secrets.tenant.mode 决定（默认 secret）。
-                 mode=env：不建 Secret，值直接从 values 写成容器环境变量 —— Secret 只是 base64，
-                 与 ConfigMap 的可见性相同（kubectl 都读得到），少一个对象就少一处维护点。 */}}
-          {{- $credMode := .Values.secrets.tenant.mode | default "secret" }}
-          {{- if eq $credMode "env" }}
-          {{- $llmData := (.Values.secrets.llm.data | default dict) }}
+          {{- /* 凭据一律由 values 直接落成容器环境变量：本 chart 不建 Secret，也没有 envFrom。
+                 键名就是环境变量名；租户配置里的 apiKeyEnv / tokenEnv 指向它们。 */}}
           env:
-            {{- range $k, $v := (.Values.secrets.tenant.data | default dict) }}
-            {{- if not (hasKey $llmData $k) }}
+            {{- range $k, $v := (.Values.credentials.data | default dict) }}
             - name: {{ $k }}
               value: {{ $v | quote }}
             {{- end }}
-            {{- end }}
-            {{- range $k, $v := $llmData }}
-            - name: {{ $k }}
-              value: {{ $v | quote }}
-            {{- end }}
-            {{- if .Values.skillIngest.data }}
-            # 技能入库共享令牌：租户配置只写变量名（record.tokenEnv），值在这里注入。
-            - name: {{ .Values.skillIngest.key }}
-              value: {{ .Values.skillIngest.data.token | quote }}
-            {{- end }}
-            {{- with .Values.extraEnv }}
-            {{- toYaml . | nindent 12 }}
-            {{- end }}
-          {{- else }}
-          env:
-            # 宿主只显式注入这一项；其余凭据整份走 envFrom。
-            # 变量名必须与租户配置里的 web.searchApiKeyEnv 一致（files/tenant-config.yaml），
-            # 改名会让 web 搜索在运行时拿不到 key。
-            - name: DEEPSEEK_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  key: {{ .Values.secrets.llm.key }}
-                  name: {{ .Values.secrets.llm.existingSecret }}
-            # 技能入库共享令牌：租户配置只写变量名（record.tokenEnv），值在这里注入。
-            # 缺席时 tool-skill-publish 会拒绝启动（这是它的设计：宁可起不来也不要每次发布都失败）。
-            # Secret 在集群里手工建一次，不在 git 里。
+            {{- with .Values.credentials.skillIngestToken }}
+            # 技能入库共享令牌：租户配置只写变量名（record.tokenEnv），值在这里。
             - name: DSH_SKILL_INGEST_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.skillIngest.secretName }}
-                  key: {{ .Values.skillIngest.key }}
-                  optional: {{ .Values.skillIngest.optional }}
+              value: {{ . | quote }}
+            {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
-          envFrom:
-            - secretRef:
-                name: {{ .Values.secrets.tenant.existingSecret }}
-          {{- end }}
           readinessProbe:
             {{- toYaml .Values.probes.readiness | nindent 12 }}
           {{- if .Values.probes.enabled.startup }}

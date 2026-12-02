@@ -66,21 +66,14 @@ files/tenant-config.yaml 里用 `{{ .Values.* }}` 引值，所以必须过 tpl�
 {{- end -}}
 
 {{/*
-租户配置卷的来源。
+租户配置卷的来源：恒定 ConfigMap（名字取 values.credentials.tenantConfigName）。
 
-默认 configMap 是刻意保留的默认值，volumeKind=secret 才是设计意图。
-见 values.yaml 的注释与 README。
+不再提供 Secret 变体：Secret 只是 base64，与 ConfigMap 可见性相同，双轨只会多一处配置点。
 */}}
 {{- define "dsh.tenantConfigVolumeSource" -}}
-{{- if eq .Values.config.tenantConfig.volumeKind "secret" -}}
-secret:
-  secretName: {{ .Values.secrets.tenantConfig.existingSecret }}
-  defaultMode: 420
-{{- else -}}
 configMap:
-  name: {{ .Values.secrets.tenantConfig.existingSecret }}
+  name: {{ .Values.credentials.tenantConfigName }}
   defaultMode: 420
-{{- end -}}
 {{- end -}}
 
 {{/*
@@ -113,30 +106,30 @@ configMap:
 {{- end -}}
 {{- end -}}
 {{- /*
-凭据交叉校验：租户配置里的 apiKeyEnv 是一块「指路牌」，只说明去读哪个环境变量；值在
-secrets.tenant.data（chart 渲染成 Secret 后 envFrom 进容器）。名字按约定由 provider 推导，
-写错或 Secret 里缺键时运行期才报 "no credential for provider route"——太晚，这里在渲染期点名。
-secrets.tenant.create=false 时 Secret 由部署机维护，chart 看不到内容，跳过这项检查。
+凭据交叉校验：租户配置里的 apiKeyEnv 只是一块「指路牌」，说明去读哪个环境变量；值在
+credentials.data（渲染成容器 env）。名字按约定由 provider 推导，写错或 values 里缺键时
+运行期才报 "no credential for provider route"——太晚，这里在渲染期点名。
 */}}
-{{- if or .Values.secrets.tenant.create (eq (.Values.secrets.tenant.mode | default "secret") "env") -}}
-{{- $data := (.Values.secrets.tenant.data | default dict) -}}
+{{- $data := (.Values.credentials.data | default dict) -}}
 {{- with .Values.tenantConfig.model.provider -}}
 {{- $env := include "dsh.apiKeyEnvName" (dict "provider" . "explicit" $.Values.tenantConfig.model.apiKeyEnv) -}}
 {{- if not (hasKey $data $env) -}}
-{{- $missing = append $missing (printf "secrets.tenant.data.%s（%s 通道的 key）" $env .) -}}
+{{- $missing = append $missing (printf "credentials.data.%s（%s 通道的 key）" $env .) -}}
 {{- end -}}
 {{- end -}}
 {{- range $name, $p := (.Values.tenantConfig.extraProviders | default dict) -}}
 {{- $env := include "dsh.apiKeyEnvName" (dict "provider" $name "explicit" $p.apiKeyEnv) -}}
 {{- if not (hasKey $data $env) -}}
-{{- $missing = append $missing (printf "secrets.tenant.data.%s（%s 通道的 key）" $env $name) -}}
+{{- $missing = append $missing (printf "credentials.data.%s（%s 通道的 key）" $env $name) -}}
 {{- end -}}
 {{- end -}}
 {{- if .Values.tenantConfig.llmDeepseek.enabled -}}
 {{- if not (hasKey $data "DEEPSEEK_API_KEY") -}}
-{{- $missing = append $missing "secrets.tenant.data.DEEPSEEK_API_KEY（llm-deepseek 通道的 key）" -}}
+{{- $missing = append $missing "credentials.data.DEEPSEEK_API_KEY（llm-deepseek 通道的 key）" -}}
 {{- end -}}
 {{- end -}}
+{{- if not .Values.credentials.skillIngestToken -}}
+{{- $missing = append $missing "credentials.skillIngestToken（技能入库令牌，tool-skill-publish 缺它拒绝启动）" -}}
 {{- end -}}
 {{- if .Values.validation.failOnMissing -}}
 {{- if $missing -}}
@@ -149,7 +142,7 @@ secrets.tenant.create=false 时 Secret 由部署机维护，chart 看不到内�
 {{/*
 provider 对应的凭据环境变量名。
 
-租户配置里的 apiKeyEnv 只说明「去读哪个环境变量」，值本身在 secrets.tenant.data 里（渲染成
+租户配置里的 apiKeyEnv 只说明「去读哪个环境变量」，值本身在 credentials.data 里（渲染成
 Secret 后 envFrom 进容器）。名字不必每处各写一遍：按约定 `provider` 大写 + 非字母数字转下划线 +
 `_API_KEY`，站点只在命名不合约定时用 apiKeyEnv 覆盖（例如官方通道 deepseek-official 读的是
 DEEPSEEK_API_KEY，而不是推导出来的 DEEPSEEK_OFFICIAL_API_KEY）。

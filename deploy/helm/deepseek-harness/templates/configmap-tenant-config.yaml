@@ -1,0 +1,21 @@
+{{- /*
+租户配置正文 → ConfigMap。本 chart 不建任何 Secret：凭据走容器 env（values.credentials.data），
+配置正文是纯运行参数（MCP 地址、并发上限、模型通道），没有理由用 Secret（它只是 base64）。
+
+正文本身在 files/tenant-config.yaml：里面有大量业务注释（沙箱目录为什么只读、并发上限的两层关系、
+failOnStartupError 为什么必须 true），塞进模板既难读又容易被误改；同时必须过 tpl —— 监听端口、
+数据库连接串、沙箱镜像、模型通道都来自 values。
+
+正文里的 /opt/dsh/* 是镜像与 PVC 布局定死的宿主根，必须与 Deployment 的 volumeMounts[dsh].mountPath
+（/opt/dsh）一致，改一边就得改另一边。
+*/}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Values.credentials.tenantConfigName }}
+  namespace: {{ include "dsh.namespace" . }}
+  labels:
+    {{- include "dsh.labels" (dict "root" . "component" .Values.names.tenantHost) | nindent 4 }}
+data:
+  tenant.config.yaml: |
+    {{- include "dsh.tenantConfigBody" . | nindent 4 }}

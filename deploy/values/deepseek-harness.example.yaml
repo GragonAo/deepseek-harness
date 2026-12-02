@@ -1,14 +1,13 @@
-# 站点 values 示例（外挂 values）
+# 站点 values 示例（外挂 values，唯一环境来源）
 #
-# 用法：新环境把本文件拷到部署机的 values 目录（例如 /opt/icac-ai-test/helm/values/
-# deepseek-harness.yaml），把标了 TODO 的值换成本环境真实值，然后用
-#   ./helm-deploy.sh deepseek-harness
-# 部署。仓库里的 values.yaml 是开发维护的默认值，不要在这里改结构、只填环境差异。
+# 用法：拷到部署机的 values 目录（例如 /opt/icac-ai-test/helm/values/deepseek-harness.yaml），
+# 把标了 TODO 的值换成本环境真实值，然后 ./helm-deploy.sh deepseek-harness。
+# 仓库里的 values.yaml 只是结构默认值：模型网关、凭据、地址一律不写在里面。
 #
-# 本文件**不含任何真值**：密钥与口令一律留空，缺传时 chart 会直接渲染失败或运行时暴露，
-# 而不是悄悄用某个默认值。
+# 本文件**不含任何真值**：密钥留空，缺传时 chart 会直接渲染失败或运行时报错，
+# 而不是悄悄用某个默认值。本 chart 不再建任何 Secret —— 凭据就是下面 credentials.data，
+# 配置正文渲染成 ConfigMap。
 
-# deepseek-harness 站点取值（唯一一份：镜像、数据库、依赖地址、真密钥）
 namespace: dsh-test
 site:
 image:
@@ -28,31 +27,20 @@ service:
   tenant:
     type: NodePort
     nodePort: 31788
-secrets:
-  llm:
-    existingSecret: ""          # TODO 新环境填真实值（本文件是示例，不含真值）
-    key: DEEPSEEK_API_KEY
-    create: false
-  tenant:
-    # 凭据注入方式：
-    #   secret（默认）—— 渲染 Secret 后 envFrom 注入；
-    #   env          —— 不建 Secret，下面 data 里的值直接写成容器环境变量。
-    # 两者可见性相同（Secret 只是 base64，`kubectl get secret -o json` 一样能读），
-    # 想少一个对象、key 只在一个 values 里维护，就用 env。
-    mode: env
-    create: true
-    data:
-      DEEPSEEK_API_KEY: ""          # TODO 新环境填真实值（本文件是示例，不含真值）
-      DSH_OBJECT_ACCESS_KEY: ""          # TODO 新环境填真实值（本文件是示例，不含真值）
-      DSH_OBJECT_SECRET_KEY: ""          # TODO 新环境填真实值（本文件是示例，不含真值）
-      DSH_TENANT_OIDC_SECRET: ""          # TODO 新环境填真实值（本文件是示例，不含真值）
-      NEWAPI_API_KEY: ""          # TODO 新环境填真实值（本文件是示例，不含真值）
-  tenantConfig:
-    create: true
-    data: ''
-config:
-  tenantConfig:
-    volumeKind: secret
+
+# -----------------------------------------------------------------------------
+# 凭据（键名即容器环境变量名）与配置对象名
+# -----------------------------------------------------------------------------
+credentials:
+  data:
+    DEEPSEEK_API_KEY: ""          # TODO 官方 deepseek 通道 key（llm-deepseek 用）
+    NEWAPI_API_KEY: ""            # TODO 网关通道 key（provider 名 newapi 推导出的变量名）
+    DSH_OBJECT_ACCESS_KEY: ""     # 对象存储；未启用给空串
+    DSH_OBJECT_SECRET_KEY: ""     # 对象存储；未启用给空串
+    DSH_TENANT_OIDC_SECRET: ""    # TODO 租户 OIDC 密钥，缺了管理面调用报 INVALID_TOKEN
+  skillIngestToken: ""            # TODO 技能入库令牌，缺了 tool-skill-publish 拒绝启动
+  tenantConfigName: dsh-tenant-config   # 配置正文 ConfigMap 名，Deployment 同名挂载
+
 persistence:
   workspace:
     enabled: true
@@ -65,43 +53,30 @@ persistence:
     enabled: true
     name: shared-assets
     mountPath: /opt/assets
-skillIngest:
-  create: true
-  data:
-    token: ""          # TODO 新环境填真实值（本文件是示例，不含真值）
 
 # -----------------------------------------------------------------------------
-# 模型通道（站点必填；chart 的 values.yaml 里这些键全是空，不放任何站点网关地址）
+# 模型通道（站点必填；chart 的 values.yaml 里这些键全是空）
 #
-# 留空会渲染出「没有任何 llm 配置」的租户配置；validation.failOnMissing=true 时渲染期直接失败，
-# 所以新环境必须在这里填全 provider / baseUrl / id / name。
-# 需要多通道（网关 + 官方）时再加 extraProviders / llmDeepseek，不要手改渲染出来的 Secret
-#（手改的那份会在下次 helm upgrade 被覆盖回去）。
+# 只写 provider / baseUrl / id / name：apiKeyEnv 由 provider 名推导（newapi → NEWAPI_API_KEY），
+# 值放在上面 credentials.data 里。命名不合约定时才额外写 apiKeyEnv（如 deepseek-official 读 DEEPSEEK_API_KEY）。
+# validation.failOnMissing: true 时，推导出的变量名不在 credentials.data 里会渲染期直接失败。
 # -----------------------------------------------------------------------------
 tenantConfig:
   model:
-    provider: newapi                      # provider 名，会写进 tenants 的 model.provider
-    providerDisplayName: newapi           # 前端模型列表里显示的名字
-    baseUrl: https://coding.300188.cn/v1  # 该 provider 的接口地址
-    # apiKeyEnv 一般不用写：按约定由 provider 推导（newapi → NEWAPI_API_KEY），
-    # 推导出来的名字必须出现在 secrets.tenant.data 里，否则渲染期（failOnMissing）就报。
-    # 只在命名不合约定时才写，例如 deepseek-official 实际读 DEEPSEEK_API_KEY。
-    id: deepseek-v4.1-flash               # 默认模型 id，要与租户配置里的 model.model 一致
+    provider: newapi
+    providerDisplayName: newapi
+    baseUrl: https://coding.300188.cn/v1
+    id: deepseek-v4.1-flash
     name: DeepSeek V4.1 Flash
     maxTokens: 32768
     contextWindow: 1000000
-    timeoutMs: 180000                     # 网关类通道首字节抖动大，别用 SDK 默认 10 秒
+    timeoutMs: 180000
     streamIdleTimeoutMs: 180000
   web:
-    searchApiKeyEnv: NEWAPI_API_KEY       # 联网搜索用哪个 key；留空则交给插件环境发现
-  # 额外通道（可选）：键即 provider 名，字段同 model
-  # extraProviders:
-  #   deepseek-official:
-  #     baseUrl: https://api.deepseek.com
-  #     apiKeyEnv: DEEPSEEK_API_KEY
+    searchApiKeyEnv: NEWAPI_API_KEY
+  # 额外通道（可选）：键即 provider 名
   extraProviders: {}
-  # 官方 deepseek provider（provider id = deepseek-official），凭 DEEPSEEK_API_KEY；
-  # 与上面的网关通道并存时打开。models 会替换插件自带目录，给了就要写全。
+  # 官方 deepseek provider（deepseek-official），凭 DEEPSEEK_API_KEY；与网关通道并存时打开
   llmDeepseek:
-    enabled: false
+    enabled: true
     models: []

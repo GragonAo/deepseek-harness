@@ -12,7 +12,6 @@
     "middleware",
     "sandbox",
     "dependencies",
-    "secrets",
     "service",
     "persistence",
     "config",
@@ -21,7 +20,8 @@
     "resources",
     "strategy",
     "dnsConfig",
-    "validation"
+    "validation",
+    "credentials"
   ],
   "additionalProperties": false,
   "properties": {
@@ -283,98 +283,6 @@
         }
       }
     },
-    "secrets": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "llm",
-        "tenant",
-        "tenantConfig"
-      ],
-      "properties": {
-        "llm": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "existingSecret",
-            "key",
-            "create",
-            "data"
-          ],
-          "properties": {
-            "existingSecret": {
-              "type": "string",
-              "minLength": 1
-            },
-            "key": {
-              "type": "string",
-              "minLength": 1,
-              "description": "只取这一个 key，变量名固定 DEEPSEEK_API_KEY"
-            },
-            "create": {
-              "type": "boolean"
-            },
-            "data": {
-              "type": "object"
-            }
-          }
-        },
-        "tenant": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "existingSecret",
-            "create",
-            "data"
-          ],
-          "properties": {
-            "existingSecret": {
-              "type": "string",
-              "minLength": 1
-            },
-            "create": {
-              "type": "boolean"
-            },
-            "data": {
-              "type": "object",
-              "description": "凭据正文。DEEPSEEK_API_KEY 必填非空；其余按需提供（对象存储/NEWAPI 未启用时可为空）",
-              "additionalProperties": {
-                "type": "string"
-              }
-            },
-            "mode": {
-              "type": "string",
-              "enum": [
-                "secret",
-                "env"
-              ],
-              "description": "凭据注入方式：secret=渲染 Secret 后 envFrom；env=不建 Secret，值直接写成容器 env"
-            }
-          }
-        },
-        "tenantConfig": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "existingSecret",
-            "create"
-          ],
-          "properties": {
-            "existingSecret": {
-              "type": "string",
-              "minLength": 1
-            },
-            "create": {
-              "type": "boolean"
-            },
-            "data": {
-              "type": "string",
-              "description": "整份 tenant.config.yaml 正文；给了就用它，不再用 files/tenant-config.yaml 渲染"
-            }
-          }
-        }
-      }
-    },
     "service": {
       "type": "object",
       "additionalProperties": false,
@@ -528,20 +436,8 @@
         },
         "tenantConfig": {
           "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "volumeKind"
-          ],
-          "properties": {
-            "volumeKind": {
-              "type": "string",
-              "enum": [
-                "configMap",
-                "secret"
-              ],
-              "description": "configMap 是原清单的历史缺陷；新环境用 secret"
-            }
-          }
+          "additionalProperties": true,
+          "required": []
         }
       }
     },
@@ -896,36 +792,6 @@
     "podLabels": {
       "type": "object"
     },
-    "skillIngest": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "secretName",
-        "key"
-      ],
-      "properties": {
-        "secretName": {
-          "type": "string",
-          "minLength": 1
-        },
-        "key": {
-          "type": "string",
-          "minLength": 1
-        },
-        "optional": {
-          "type": "boolean"
-        },
-        "create": {
-          "type": "boolean",
-          "description": "true 时本 chart 自己造这份 Secret（凭据放外置 values）"
-        },
-        "data": {
-          "type": "object",
-          "description": "create=true 时写入的键值"
-        }
-      },
-      "description": "技能入库共享令牌所在的 Secret（键默认 token）。不可省略：缺席时 tool-skill-publish 拒绝启动。"
-    },
     "extraEnv": {
       "type": "array"
     },
@@ -938,6 +804,33 @@
       "properties": {
         "failOnMissing": {
           "type": "boolean"
+        }
+      }
+    },
+    "credentials": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "data",
+        "tenantConfigName"
+      ],
+      "description": "凭据与配置对象的来源：values 是唯一来源，本 chart 不建 Secret",
+      "properties": {
+        "data": {
+          "type": "object",
+          "description": "键名即容器环境变量名（DEEPSEEK_API_KEY / NEWAPI_API_KEY / DSH_TENANT_OIDC_SECRET …）",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "skillIngestToken": {
+          "type": "string",
+          "description": "技能入库共享令牌；tool-skill-publish 缺它拒绝启动"
+        },
+        "tenantConfigName": {
+          "type": "string",
+          "minLength": 1,
+          "description": "租户配置 ConfigMap 的名字，Deployment 按同名挂载"
         }
       }
     }
