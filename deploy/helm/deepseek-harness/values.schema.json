@@ -277,7 +277,7 @@
         "mcpServerBaseUrl": {
           "type": "string",
           "minLength": 1,
-          "description": "jeecg MCP 后端集群内基址，12 组入口共用"
+          "description": "jeecg MCP 后端集群内基址，13 组入口共用"
         },
         "skillIngestUrl": {
           "type": "string",

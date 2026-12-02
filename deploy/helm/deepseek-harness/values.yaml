@@ -119,7 +119,7 @@ dependencies:
   # 只会把取不到的链接交给模型。
   dshPublicBaseUrl: ""
 
-  # jeecg MCP 后端的集群内基址，12 组 MCP 入口共用它（只有路径不同）。
+  # jeecg MCP 后端的集群内基址，13 组 MCP 入口共用它（只有路径不同）。
   # 走 Service 而不是宿主 IP NodePort：少一跳 kube-proxy，也不依赖站点对外地址。
   mcpServerBaseUrl: http://jeecg-boot-mcp-server.jeecg.svc.cluster.local:19830
 

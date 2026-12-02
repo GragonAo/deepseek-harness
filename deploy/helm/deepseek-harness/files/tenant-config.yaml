@@ -115,7 +115,7 @@ mcpMeta:
     case_id: x-case-id
     session: x-icac-session
 
-# 12 组 MCP：走集群内 Service（与 icac01 生产同形，不经宿主 IP NodePort）。
+# 13 组 MCP：走集群内 Service（与 icac01 生产同形，不经宿主 IP NodePort）。
 # 每条 server 的 maxConcurrentCalls 是全宿主共用的硬闸；它们共用同一个后端进程，
 # 所以各条 cap 之和就是打到那个后端的并发。写数据的工具放进 exclusiveTools。
 mcpServers:
@@ -183,6 +183,13 @@ mcpServers:
       policy: parallel
       maxConcurrentCalls: 1
       exclusiveTools: [upload_file]
+  # 知识库检索（RAG）：search_case_knowledge / query_clue_file_status。案件 ID 由调用上下文
+  # 自动携带，不需要模型传；两个工具都是只读检索，所以没有 exclusiveTools。
+  - serverName: icac-knowledge
+    transport: streamable-http
+    url: {{ .Values.dependencies.mcpServerBaseUrl }}/mcp/knowledge
+    failOnStartupError: false
+    toolConcurrency: { policy: parallel, maxConcurrentCalls: 2 }
 
 # 文件面 /files：业务侧能写（并能删）哪些作用域。报告模板是主体自己维护的跨案件资产，
 # 落在 global/报告模板/ 下，所以把 global 列进来；jeecg 侧 DSH_FILES_WRITABLE_SCOPES 是同一份清单。
