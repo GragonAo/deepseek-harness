@@ -27,13 +27,7 @@ DSH 多租户宿主：一个 Deployment（`dsh-tenant-host`）、一个 Service�
 | 工作区 PVC | `persistence.workspace.enabled=true` 时由 chart 建，StorageClass 要支持 `ReadWriteMany`（默认 `rook-cephfs`）；chart 只建 PVC，目录要自己备：`.dsh/{tools,users,tenants,archive}` |
 | 资产 PVC | `persistence.assets.enabled=true`（默认）时 `persistence.assets.name` 那块 RWX PVC 必须先存在，整块**只读**挂 `/opt/assets`，卷根下要有 `pyenv/`、`fonts/`。系统层默认不在卷里（落每套环境自己的 `/opt/dsh/.dsh/system`，启动时自建） |
 | 镜像 | `image.tag`（如 `ai-icac-dsh-v1.0.23`），**留空回退 `Chart.appVersion`**（发版时程序侧已对齐，运维一般不用写）；`image.tenantTag` 只覆盖宿主镜像 |
-| Secret | 见下 |
-
-| Secret | 键 | 谁创建 |
-|---|---|---|
-| `dsh-tenant-secret` | `DSH_TENANT_OIDC_SECRET`、`NEWAPI_API_KEY`、`DSH_OBJECT_ACCESS_KEY`、`DSH_OBJECT_SECRET_KEY` | 集群，或 `secrets.tenant.create=true` |
-| `dsh-llm-secret` | `DEEPSEEK_API_KEY` | 集群，或 `secrets.llm.create=true` |
-| `dsh-tenant-config` | `tenant.config.yaml` | 本 chart（生产置 `secrets.tenantConfig.create=false`，见下） |
+| 凭据 | 不走 Secret：`credentials.data` 直接渲染成容器 env（键名即环境变量名）；配置正文渲染成 ConfigMap `dsh-tenant-config` |
 
 `DSH_TENANT_OIDC_SECRET` 缺失表现为第一次管理面调用 `INVALID_TOKEN`。
 
@@ -50,47 +44,19 @@ helm upgrade --install deepseek-harness ./deploy/helm/deepseek-harness -n dsh --
 # 回滚或单独钉版本时才需要：--set image.tag=ai-icac-dsh-v1.0.23
 ```
 
-**必填 3 项**：`middleware.database.password`、`dependencies.dshPublicBaseUrl`、`config.cephRgwEndpoint`。
+**必填 2 项**：`middleware.database.password`、`dependencies.dshPublicBaseUrl`（另加模型通道与凭据，见下）。
 缺了不影响渲染，只是运行到那条路径才暴露；生产建议 `validation.failOnMissing=true`。
 
 `dshPublicBaseUrl` 的端口取决于 `service.tenant.type`：`ClusterIP` 填对外转发口，`NodePort` 用 `service.tenant.nodePort`（默认 30788）。
 
 ## 租户配置
 
-正文是 chart 内的 `files/tenant-config.yaml`，`tpl` 渲染后落进 Secret `dsh-tenant-config` 的 `tenant.config.yaml`，
-单文件挂到 `/etc/dsh/tenant.config.yaml`。不来自 Nacos。`mcpServers` 段要填真 token，且 `applyEnvOverrides` 不覆盖它。
+正文是 chart 内的 `files/tenant-config.yaml`，`tpl` 渲染后落进 **ConfigMap** `dsh-tenant-config`
+的 `tenant.config.yaml`，单文件 subPath 挂到 `/etc/dsh/tenant.config.yaml`。不来自 Nacos。
 
-**生产必须把正文换成部署机维护的一份**，否则每次 `helm upgrade` 都会用仓库占位内容盖掉真 token：
-
-```yaml
-config:
-  tenantConfig:
-    volumeKind: secret
-secrets:
-  tenantConfig:
-    create: false
-    existingSecret: dsh-tenant-config-live
-```
-
-该 Secret 手工建一次，之后 helm 既不创建也不更新。**版本新增必填段时要把新结构合并进这份正文，不能整份替换**
-（旧正文缺段会装载失败：`invalid config: $.xxx missing required value`）：
-
-```bash
-# 1) 渲染本版本应然正文（create=true 只为取值；PG 口令必须一起给，否则连接串是空密码 → SASL 报错）
-helm template dsh ./deploy/helm/deepseek-harness -n dsh -f <站点 values> \
-  --set secrets.tenantConfig.create=true \
-  --set middleware.database.password="$PG_PASSWORD" \
-  --show-only templates/secret-tenant-config.yaml > /tmp/new-secret.yaml
-# 2) 取 stringData["tenant.config.yaml"]
-# 3) 与新正文按键合并（结构以新为准，真 token 沿用旧值）
-# 4) 写回并滚动（subPath 挂载不自动更新）
-kubectl -n dsh create secret generic dsh-tenant-config-live \
-  --from-file=tenant.config.yaml=/tmp/merged.yaml --dry-run=client -o yaml | kubectl apply -f -
-kubectl -n dsh rollout restart deploy/dsh-tenant-host
-```
-
-> `volumeKind` 默认曾是 `configMap`（chart 建的却是 Secret），新环境不显式设会卡在
-> `MountVolume.SetUp failed ... configmap "dsh-tenant-config" not found`。现已默认 `secret`。
+正文里需要站点取值的地方（监听端口、数据库串、沙箱镜像、模型通道、MCP 地址）全部走 values；
+**站点不维护任何外部对象**，改 values 再 `helm upgrade` 即可（subPath 挂载不会热更新，需滚动重启，
+`Recreate` 策略本来就是重建 Pod）。
 
 ## 关键取值
 
@@ -123,26 +89,12 @@ kubectl -n dsh describe pod -l app=dsh-tenant-host
 
 改模板后手动跑 `helm lint ./deploy/helm/deepseek-harness --strict` 与 `helm template`（本 chart 无 CI 校验）。
 
-## 凭据清单
+## 凭据与模型通道
 
-`secrets.tenant.create=true` 时，下列键**必填**（渲染期缺失即 fail，不会等到启动）：
+凭据**只写在站点 values**：`credentials.data.<环境变量名>`（渲染成容器 env），技能入库令牌走
+`credentials.skillIngestToken`。本 chart 不建任何 Secret。
 
-| 键 | 用途 |
-|---|---|
-| `DEEPSEEK_API_KEY` | 模型通道 key（**必填非空**） |
-| `NEWAPI_API_KEY` | NEWAPI 网关 key（可为空） |
-| `DSH_OBJECT_ACCESS_KEY` | 对象存储 access key（可为空） |
-| `DSH_OBJECT_SECRET_KEY` | 对象存储 secret key（可为空） |
-| `DSH_TENANT_OIDC_SECRET` | 租户 OIDC 密钥（可为空） |
-
-这些值每个环境都不同，只写在站点 values 里，不进仓库。`secrets.llm.key` 与
-`skillIngest.key` 同理由站点注入；`skillIngest` 缺席时 `tool-skill-publish` 拒绝启动（设计如此）。
-
-### 模型通道与凭据：一个 key 只配一处
-
-租户配置里每个 provider 的 `apiKeyEnv` 只是**指路牌**（告诉插件去读哪个环境变量），值本身
-只放在 `secrets.tenant.data.<变量名>`（渲染成 Secret 后 `envFrom` 进容器）。指路牌的名字按约定
-由 provider 推导，**站点不需要再写一遍**：
+租户配置里 provider 的 `apiKeyEnv` 只是「指路牌」，名字按约定由 provider 推导，站点不用写：
 
 | 站点 values 写什么 | 渲染出来的 `apiKeyEnv` |
 |---|---|
@@ -150,7 +102,8 @@ kubectl -n dsh describe pod -l app=dsh-tenant-host
 | `tenantConfig.extraProviders.dmxapi.baseUrl: …` | `DMXAPI_API_KEY` |
 | `tenantConfig.extraProviders.deepseek-official.apiKeyEnv: DEEPSEEK_API_KEY` | `DEEPSEEK_API_KEY`（命名不合约定时才显式写） |
 
-`validation.failOnMissing=true` 时还会做交叉校验：provider（含 `extraProviders`、
-`llmDeepseek`）指向的环境变量名必须在 `secrets.tenant.data` 里存在，否则渲染期点名
-（以前这类错要等运行期才暴露成 `no credential for provider route "xxx"`）。
-`secrets.tenant.create=false`（Secret 由部署机维护）时 chart 看不到内容，该项检查跳过。
+`validation.failOnMissing=true` 时做交叉校验：provider（含 `extraProviders`、`llmDeepseek`）指向的
+环境变量名必须在 `credentials.data` 里存在，否则渲染期点名（否则要等运行期才暴露成
+`no credential for provider route "xxx"`）。
+
+对象存储**不用**：`plugins.object-store` 在 spine 里默认 disabled，附件与产物走文件面 `/files`（工作区 PVC）。

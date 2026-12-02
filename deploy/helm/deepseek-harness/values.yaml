@@ -141,14 +141,12 @@ credentials:
   # 键名就是容器里的环境变量名。未启用的能力给空串即可，但键要在（渲染期会点名）。
   #   DEEPSEEK_API_KEY        官方 deepseek 通道 key
   #   NEWAPI_API_KEY          网关通道 key（provider 名 newapi 推导出来的变量名）
-  #   DSH_OBJECT_ACCESS_KEY   对象存储 access key
-  #   DSH_OBJECT_SECRET_KEY   对象存储 secret key
   #   DSH_TENANT_OIDC_SECRET  租户 OIDC 密钥（缺了表现为管理面调用 INVALID_TOKEN）
+  # 没有对象存储凭据：本部署不挂 plugins.object-store（spine 里默认 disabled），
+  # 附件与产物走文件面 /files（工作区 PVC），不走 S3。
   data:
     DEEPSEEK_API_KEY: ''
     NEWAPI_API_KEY: ''
-    DSH_OBJECT_ACCESS_KEY: ''
-    DSH_OBJECT_SECRET_KEY: ''
     DSH_TENANT_OIDC_SECRET: ''
   # 技能入库共享令牌（租户配置里 record.tokenEnv 只写变量名 DSH_SKILL_INGEST_TOKEN）。
   # 为空时 tool-skill-publish 会拒绝启动 —— 这是它的设计：宁可起不来，也不要每次发布都失败。
@@ -206,9 +204,6 @@ persistence:
 # 配置挂载
 # -----------------------------------------------------------------------------
 config:
-  # Ceph RGW（S3）端点，宿主集群内地址。
-  cephRgwEndpoint: http://rook-ceph-rgw-dsh-objectstore.rook-ceph.svc:80
-
   # mcp-client 补丁 ConfigMap。原清单只挂不建：它在集群里手工建
   # 在 MCP_CLIENT_PATCH_SRC 非空时创建（mount 成 mcp-client 的 lib/index.js）。
   # 这个对象不存在时 Pod 会卡在 ContainerCreating（报 references non-existent config key）。
@@ -222,15 +217,6 @@ config:
     # 默认 false：130 线上不挂它，用镜像里那一份。置 true 前必须确保 ConfigMap 已存在
     # 且有 index.js 键 —— subPath 挂载缺键时 Pod 卡在 ContainerCreating，不是静默跳过。
     mount: false
-
-  tenantConfig:
-    # 租户配置正文挂成 Secret 还是 ConfigMap。默认 secret：chart 自建的正文对象是
-    # Secret，部署机自建的那份也是 Secret。
-    #
-    # 只有把正文放进 ConfigMap 的老站点才显式置 configMap。kind 与对象实际 kind 不一致时
-    # 卷指向一个不存在的对象，Pod 停在挂载阶段（MountVolume.SetUp failed ... not found），
-    # 不在运行期暴露。
-    volumeKind: secret
 
 # -----------------------------------------------------------------------------
 # 租户配置正文里的模型通道（files/tenant-config.yaml）
@@ -255,7 +241,7 @@ tenantConfig:
     baseUrl: ''
     # 凭据环境变量名通常**不用填**：按约定由 provider 推导（newapi → NEWAPI_API_KEY）。
     # 只有命名不合约定时才写，例如官方通道 deepseek-official 读的是 DEEPSEEK_API_KEY。
-    # 值一律只放在 secrets.tenant.data 里（那里是真值，这里只是"去读哪个变量"）。
+    # 值一律只放在 credentials.data 里（那里是真值，这里只是"去读哪个变量"）。
     apiKeyEnv: ''
     id: ''
     name: ''

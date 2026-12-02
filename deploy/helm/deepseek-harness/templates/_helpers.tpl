@@ -91,9 +91,6 @@ configMap:
 {{- if not .Values.dependencies.dshPublicBaseUrl -}}
 {{- $missing = append $missing "dependencies.dshPublicBaseUrl（浏览器可达的宿主地址，形如 http://<SITE_HOST>:<NP_TENANT>）" -}}
 {{- end -}}
-{{- if not .Values.config.cephRgwEndpoint -}}
-{{- $missing = append $missing "config.cephRgwEndpoint（对象存储端点；留空则上传与下载链接都不可用）" -}}
-{{- end -}}
 {{- /* 主模型通道是站点事实（网关地址、模型 id 每套环境不同），chart 里没有默认值。 */}}
 {{- if not .Values.tenantConfig.model.provider -}}
 {{- $missing = append $missing "tenantConfig.model.provider（主模型通道的 provider 名）" -}}

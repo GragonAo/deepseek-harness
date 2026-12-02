@@ -35,8 +35,6 @@ credentials:
   data:
     DEEPSEEK_API_KEY: ""          # TODO 官方 deepseek 通道 key（llm-deepseek 用）
     NEWAPI_API_KEY: ""            # TODO 网关通道 key（provider 名 newapi 推导出的变量名）
-    DSH_OBJECT_ACCESS_KEY: ""     # 对象存储；未启用给空串
-    DSH_OBJECT_SECRET_KEY: ""     # 对象存储；未启用给空串
     DSH_TENANT_OIDC_SECRET: ""    # TODO 租户 OIDC 密钥，缺了管理面调用报 INVALID_TOKEN
   skillIngestToken: ""            # TODO 技能入库令牌，缺了 tool-skill-publish 拒绝启动
   tenantConfigName: dsh-tenant-config   # 配置正文 ConfigMap 名，Deployment 同名挂载
