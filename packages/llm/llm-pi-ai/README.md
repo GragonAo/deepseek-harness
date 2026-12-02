@@ -210,3 +210,11 @@ Recorded response content appends to the next request and does not invalidate it
 - **In-history `system` messages use pi-ai's common context conversion** — provider-specific placement follows pi-ai rather than a harness-owned wire override.
 - **Provider HTTP status is unavailable** — pi-ai error events do not expose a stable HTTP status across providers; failures expose only stable harness error codes.
 - **Retry policy is provider-owned, not an SDK retry** — each provider profile may supply nested `retryPolicy`; omission resolves to normal mode with five retries, and the effective route policy is what `dsh-llm-retry` executes at the agent failed-step extension point. pi-ai SDK retries stay disabled so durable agent steps and `llm/retry` events own every visible attempt, and direct `ctx.llm.stream()` calls remain single-attempt.
+
+## Credentials
+
+A route may carry its key inline as `apiKey` next to the endpoint it authenticates
+(`providers.<name>.apiKey`); it wins over `apiKeyEnv`, which names an environment
+variable, and over pi-ai's ambient discovery. Resolution order: inline `apiKey` →
+`apiKeyEnv` → environment discovery. Prefer the inline form when the key and its
+route belong to the same deployment block.

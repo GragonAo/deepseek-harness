@@ -40,15 +40,18 @@ spec:
               name: {{ .Values.names.portName }}
               protocol: TCP
           {{- /* 凭据一律由 values 直接落成容器环境变量：本 chart 不建 Secret，也没有 envFrom。
-                 键名就是环境变量名；租户配置里的 apiKeyEnv / tokenEnv 指向它们。 */}}
+                 模型各通道的 key 跟着通道走（models.channels.<名字>.apiKey），变量名按通道名推导，
+                 与租户配置里同通道的 apiKeyEnv 是同一个名字。 */}}
           env:
-            {{- range $k, $v := (.Values.credentials.data | default dict) }}
-            - name: {{ $k }}
-              value: {{ $v | quote }}
-            {{- end }}
+            - name: DSH_TENANT_OIDC_SECRET
+              value: {{ .Values.credentials.tenantOidcSecret | quote }}
             {{- with .Values.credentials.skillIngestToken }}
             # 技能入库共享令牌：租户配置只写变量名（record.tokenEnv），值在这里。
             - name: DSH_SKILL_INGEST_TOKEN
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.web.searchApiKey }}
+            - name: {{ $.Values.web.searchApiKeyEnv | default "DSH_WEB_SEARCH_API_KEY" }}
               value: {{ . | quote }}
             {{- end }}
             {{- with .Values.extraEnv }}

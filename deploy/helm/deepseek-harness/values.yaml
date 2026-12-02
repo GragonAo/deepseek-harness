@@ -138,16 +138,9 @@ dependencies:
 # 站点只需要一份 values：改 key、换网关都只动那一个文件。
 # -----------------------------------------------------------------------------
 credentials:
-  # 键名就是容器里的环境变量名。未启用的能力给空串即可，但键要在（渲染期会点名）。
-  #   DEEPSEEK_API_KEY        官方 deepseek 通道 key
-  #   NEWAPI_API_KEY          网关通道 key（provider 名 newapi 推导出来的变量名）
-  #   DSH_TENANT_OIDC_SECRET  租户 OIDC 密钥（缺了表现为管理面调用 INVALID_TOKEN）
-  # 没有对象存储凭据：本部署不挂 plugins.object-store（spine 里默认 disabled），
-  # 附件与产物走文件面 /files（工作区 PVC），不走 S3。
-  data:
-    DEEPSEEK_API_KEY: ''
-    NEWAPI_API_KEY: ''
-    DSH_TENANT_OIDC_SECRET: ''
+  # 只放「不属于任何模型通道」的凭据 —— 模型各通道的 key 在 models.channels.<名字>.apiKey 里。
+  # 租户 OIDC 密钥（缺了表现为管理面调用 INVALID_TOKEN）。
+  tenantOidcSecret: ''
   # 技能入库共享令牌（租户配置里 record.tokenEnv 只写变量名 DSH_SKILL_INGEST_TOKEN）。
   # 为空时 tool-skill-publish 会拒绝启动 —— 这是它的设计：宁可起不来，也不要每次发布都失败。
   skillIngestToken: ''
@@ -225,46 +218,9 @@ config:
 # 改一半会让下发 prompt 以 model-unavailable 拒绝。
 # -----------------------------------------------------------------------------
 tenantConfig:
-  # OIDC 校验密钥。正文里是占位，Deployment 的 DSH_TENANT_OIDC_SECRET 会覆盖它；
-  # 真值放站点取值文件（gitignore），不要写进仓库。
+  # OIDC 校验密钥。正文里是占位，Deployment 的 DSH_TENANT_OIDC_SECRET 会覆盖它。
   auth:
     oidcSecret: placeholder-overridden-by-env
-
-  # ---- 主模型通道：站点取值，chart 里**不放真值** -------------------------------
-  # provider / baseUrl / apiKeyEnv / id / name 一律由站点 values 填，示例见
-  # deploy/values/deepseek-harness.example.yaml 的 tenantConfig.model 段。
-  # 留空时整套 llm 配置不渲染（validation.failOnMissing=true 则渲染期直接失败），
-  # 避免"chart 默认值悄悄变成某个站点的生产网关"。
-  model:
-    provider: ''
-    providerDisplayName: ''
-    baseUrl: ''
-    # 凭据环境变量名通常**不用填**：按约定由 provider 推导（newapi → NEWAPI_API_KEY）。
-    # 只有命名不合约定时才写，例如官方通道 deepseek-official 读的是 DEEPSEEK_API_KEY。
-    # 值一律只放在 credentials.data 里（那里是真值，这里只是"去读哪个变量"）。
-    apiKeyEnv: ''
-    id: ''
-    name: ''
-    maxTokens: 0
-    contextWindow: 0
-    # 网关类通道实测首字节 1.5-4.2 秒、抖动时 >10 秒；SDK 默认 10 秒会误判为超时。
-    timeoutMs: 180000
-    streamIdleTimeoutMs: 180000
-
-  # 除上面那个之外还要挂的 provider（键即 provider 名）。运维层加一段就能多挂一个通道，
-  # 例：extraProviders: {deepseek-official: {baseUrl: https://api.deepseek.com, apiKeyEnv: DEEPSEEK_API_KEY, models: [...]}}
-  extraProviders: {}
-
-  # 官方 deepseek provider（provider id = deepseek-official），凭 DEEPSEEK_API_KEY 认证。
-  # 需要「官方 + 共享网关」两套通道并存时置 true；只用一套时保持 false，免得 model.provider 多一处来源。
-  # models 会**替换**插件自带目录，给了就要写全。
-  llmDeepseek:
-    enabled: false
-    models: []
-
-  web:
-    # 联网搜索从哪个环境变量取 key（站点取值）。留空 = 不带这一段，插件用自己的环境发现。
-    searchApiKeyEnv: ''
 
   tools:
     # native 只给原生 schema；both 再加 run_code 与 SDK 声明；code 只留 run_code。
@@ -274,8 +230,8 @@ tenantConfig:
 
   files:
     # 业务侧文件面能写（并能删）哪些作用域。global 放开是为了主体自己维护的跨案件资产
-    # （报告模板）；jeecg 侧 DSH_FILES_WRITABLE_SCOPES 必须是同一份清单。
-    writableScopes: [session, user, global]
+    #（报告模板）；jeecg 侧 DSH_FILES_WRITABLE_SCOPES 必须是同一份清单。
+    writableScopes: [session, global]
 
 # -----------------------------------------------------------------------------
 # 探针
@@ -286,34 +242,34 @@ tenantConfig:
 # -----------------------------------------------------------------------------
 probes:
   enabled:
-    startup: true
-    liveness: true
+      startup: true
+      liveness: true
   readiness:
-    httpGet:
-      path: /openapi.json
-      port: api
-      scheme: HTTP
-    initialDelaySeconds: 10
-    periodSeconds: 10
-    timeoutSeconds: 3
-    failureThreshold: 3
+      httpGet:
+        path: /openapi.json
+        port: api
+        scheme: HTTP
+      initialDelaySeconds: 10
+      periodSeconds: 10
+      timeoutSeconds: 3
+      failureThreshold: 3
   liveness:
-    httpGet:
-      path: /openapi.json
-      port: api
-      scheme: HTTP
-    initialDelaySeconds: 60
-    periodSeconds: 30
-    timeoutSeconds: 3
-    failureThreshold: 3
+      httpGet:
+        path: /openapi.json
+        port: api
+        scheme: HTTP
+      initialDelaySeconds: 60
+      periodSeconds: 30
+      timeoutSeconds: 3
+      failureThreshold: 3
   startup:
-    httpGet:
-      path: /openapi.json
-      port: api
-      scheme: HTTP
-    periodSeconds: 10
-    timeoutSeconds: 3
-    failureThreshold: 30
+      httpGet:
+        path: /openapi.json
+        port: api
+        scheme: HTTP
+      periodSeconds: 10
+      timeoutSeconds: 3
+      failureThreshold: 30
 
 # -----------------------------------------------------------------------------
 # 资源
@@ -324,11 +280,11 @@ probes:
 # -----------------------------------------------------------------------------
 resources:
   tenant:
-    requests:
-      cpu: 200m
-      memory: 512Mi
-    limits:
-      memory: 2Gi
+      requests:
+        cpu: 200m
+        memory: 512Mi
+      limits:
+        memory: 2Gi
 
 # -----------------------------------------------------------------------------
 # 安全上下文
@@ -340,14 +296,14 @@ resources:
 # -----------------------------------------------------------------------------
 podSecurityContext:
   seccompProfile:
-    type: RuntimeDefault
+      type: RuntimeDefault
 containerSecurityContext:
   allowPrivilegeEscalation: false
   privileged: false
   readOnlyRootFilesystem: false
   capabilities:
-    drop:
-      - ALL
+      drop:
+        - ALL
 
 # -----------------------------------------------------------------------------
 # 更新策略

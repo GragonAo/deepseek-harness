@@ -238,6 +238,11 @@ export function apply(ctx: Context, config: Config): void {
     provider: string,
     profile: ResolvedPiAiProviderProfile,
   ): Promise<string | undefined> => {
+    // An inline key sits in the deployment config right next to the route it
+    // authenticates (`providers.<name>.apiKey`), so it is the most specific
+    // answer and wins over both the managed registry and an environment reference.
+    if (profile.apiKey !== undefined && profile.apiKey.length > 0)
+      return assertUsableApiKey(profile.apiKey, 'llm-pi-ai', 'provider route "' + provider + '"')
     // A stored credential is the administrator's answer for this route: it is
     // the only place an operator supplies a key without an environment
     // variable, so it wins over the profile's reference.

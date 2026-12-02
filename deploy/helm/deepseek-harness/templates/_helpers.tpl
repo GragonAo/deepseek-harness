@@ -91,39 +91,26 @@ configMap:
 {{- if not .Values.dependencies.dshPublicBaseUrl -}}
 {{- $missing = append $missing "dependencies.dshPublicBaseUrl（浏览器可达的宿主地址，形如 http://<SITE_HOST>:<NP_TENANT>）" -}}
 {{- end -}}
-{{- /* 主模型通道是站点事实（网关地址、模型 id 每套环境不同），chart 里没有默认值。 */}}
-{{- if not .Values.tenantConfig.model.provider -}}
-{{- $missing = append $missing "tenantConfig.model.provider（主模型通道的 provider 名）" -}}
-{{- else -}}
-{{- if not .Values.tenantConfig.model.baseUrl -}}
-{{- $missing = append $missing "tenantConfig.model.baseUrl（该 provider 的接口地址）" -}}
+{{- /* 模型通道是站点事实：一个通道一块，key 与端点同行，chart 里没有默认值。 */}}
+{{- $channels := (.Values.models.channels | default dict) }}
+{{- $default := .Values.models.default }}
+{{- if not $default -}}
+{{- $missing = append $missing "models.default（默认通道名，须出现在 models.channels 里）" -}}
+{{- else if not (hasKey $channels $default) -}}
+{{- $missing = append $missing (printf "models.channels.%s（models.default 指向的通道不存在）" $default) -}}
+{{- else if not (index $channels $default).models -}}
+{{- $missing = append $missing (printf "models.channels.%s.models（默认通道至少要一个模型）" $default) -}}
 {{- end -}}
-{{- if not .Values.tenantConfig.model.id -}}
-{{- $missing = append $missing "tenantConfig.model.id（默认模型 id，须与租户配置里的 model.model 一致）" -}}
+{{- range $name, $channel := $channels -}}
+{{- if not $channel.apiKey -}}
+{{- $missing = append $missing (printf "models.channels.%s.apiKey（该通道的 key，和它的 baseUrl 写在一起）" $name) -}}
 {{- end -}}
-{{- end -}}
-{{- /*
-凭据交叉校验：租户配置里的 apiKeyEnv 只是一块「指路牌」，说明去读哪个环境变量；值在
-credentials.data（渲染成容器 env）。名字按约定由 provider 推导，写错或 values 里缺键时
-运行期才报 "no credential for provider route"——太晚，这里在渲染期点名。
-*/}}
-{{- $data := (.Values.credentials.data | default dict) -}}
-{{- with .Values.tenantConfig.model.provider -}}
-{{- $env := include "dsh.apiKeyEnvName" (dict "provider" . "explicit" $.Values.tenantConfig.model.apiKeyEnv) -}}
-{{- if not (hasKey $data $env) -}}
-{{- $missing = append $missing (printf "credentials.data.%s（%s 通道的 key）" $env .) -}}
+{{- if and (eq ($channel.plugin | default "llm-pi-ai") "llm-pi-ai") (not $channel.models) -}}
+{{- $missing = append $missing (printf "models.channels.%s.models（llm-pi-ai 通道至少一个模型；llm-deepseek 通道可留空用插件目录）" $name) -}}
 {{- end -}}
 {{- end -}}
-{{- range $name, $p := (.Values.tenantConfig.extraProviders | default dict) -}}
-{{- $env := include "dsh.apiKeyEnvName" (dict "provider" $name "explicit" $p.apiKeyEnv) -}}
-{{- if not (hasKey $data $env) -}}
-{{- $missing = append $missing (printf "credentials.data.%s（%s 通道的 key）" $env $name) -}}
-{{- end -}}
-{{- end -}}
-{{- if .Values.tenantConfig.llmDeepseek.enabled -}}
-{{- if not (hasKey $data "DEEPSEEK_API_KEY") -}}
-{{- $missing = append $missing "credentials.data.DEEPSEEK_API_KEY（llm-deepseek 通道的 key）" -}}
-{{- end -}}
+{{- if not .Values.credentials.tenantOidcSecret -}}
+{{- $missing = append $missing "credentials.tenantOidcSecret（租户 OIDC 密钥，缺了管理面调用报 INVALID_TOKEN）" -}}
 {{- end -}}
 {{- if not .Values.credentials.skillIngestToken -}}
 {{- $missing = append $missing "credentials.skillIngestToken（技能入库令牌，tool-skill-publish 缺它拒绝启动）" -}}

@@ -108,6 +108,22 @@ describe('DeepSeekAdapter against a mock server', () => {
     expect(server.headers[0]).not.toHaveProperty('x-deepseek-harness-compact')
   })
 
+  it('prefers an inline apiKey written in config over an unset apiKeyEnv', async () => {
+    // 配置里把 key 写在端点旁边（apiKey），apiKeyEnv 指向一个不存在的变量：
+    // 解析顺序必须是 inline -> apiKeyEnv -> 环境发现，否则这里会 MISSING_CREDENTIAL。
+    const server = await mockServer([{ kind: 'sse', events: textEvents }])
+    const ctx = await harness(server.url, { apiKey: 'inline-key', apiKeyEnv: 'DEEPSEEK_KEY_UNSET' })
+    const result = await assemble(ctx, {
+      model: 'deepseek-v4-flash',
+      messages: [createUserMessage({
+        content: [{ type: 'text', text: 'hi' }],
+        source: { kind: 'plugin', plugin: 'test' },
+      })],
+    })
+    expect(result.finish).toEqual({ kind: 'stop' })
+    expect(server.requests[0]).toMatchObject({ model: 'deepseek-v4-flash' })
+  })
+
   it('sends a durable image as a base64 data URL for the vision model', async () => {
     const server = await mockServer([{ kind: 'sse', events: textEvents }])
     const signalSeen: (AbortSignal | undefined)[] = []

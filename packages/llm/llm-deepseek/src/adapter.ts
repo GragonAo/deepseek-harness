@@ -54,10 +54,16 @@ export interface DeepSeekConnectionOptions {
   /** Endpoint base; `/chat/completions` is appended. */
   baseURL: string
   /**
+   * Inline credential of this same resolution, when configuration supplied one
+   * next to the endpoint (`apiKey`). Preferred over {@link apiKeyEnv}; both
+   * travel with the endpoint so a request can never pair one generation's URL
+   * with another generation's secret.
+   */
+  apiKey?: string
+  /**
    * Credential reference of this same resolution, resolved per request.
    * Travelling with the endpoint is the point: a request can never pair one
-   * generation's URL with another generation's secret. Configuration carries
-   * only this name — a literal key is not a configuration value.
+   * generation's URL with another generation's secret.
    */
   apiKeyEnv: CredentialRef
   /** Request defaults applied to every call (thinking mode, effort). */

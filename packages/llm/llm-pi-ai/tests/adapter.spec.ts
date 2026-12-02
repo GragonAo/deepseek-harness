@@ -719,6 +719,16 @@ describe('provider profile lifecycle', () => {
     expect(server.headers[0]?.authorization).toBe('Bearer custom-ref-key')
   })
 
+  it('uses an inline apiKey that sits next to its route, winning over apiKeyEnv', async () => {
+    // apiKeyEnv 指向一个空变量；inline apiKey 必须优先，否则这里会 MISSING_CREDENTIAL。
+    vi.stubEnv('PI_INLINE_REF', '')
+    const server = await mockServer([{ events: textEvents }])
+    const ctx = await harness(server.url, { apiKey: 'inline-key', apiKeyEnv: 'PI_INLINE_REF' })
+    const result = await assemble(ctx, { model: 'deepseek-v4-flash', messages: [] })
+    expect(result.finish.kind).not.toBe('error')
+    expect(server.requests).toHaveLength(1)
+  })
+
   it('fails a named-but-missing apiKeyEnv instead of using another ambient key', async () => {
     // The exact confusion this guards: the named reference is empty while an
     // unrelated provider key sits in the environment. Deferring to pi-ai's own

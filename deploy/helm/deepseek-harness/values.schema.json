@@ -21,7 +21,9 @@
     "strategy",
     "dnsConfig",
     "validation",
-    "credentials"
+    "credentials",
+    "models",
+    "web"
   ],
   "additionalProperties": false,
   "properties": {
@@ -436,10 +438,8 @@
       "additionalProperties": false,
       "required": [
         "auth",
-        "model",
-        "web",
-        "tools",
-        "files"
+        "files",
+        "tools"
       ],
       "properties": {
         "auth": {
@@ -453,73 +453,6 @@
               "type": "string",
               "minLength": 1,
               "description": "正文占位；真值由 DSH_TENANT_OIDC_SECRET 覆盖"
-            }
-          }
-        },
-        "model": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "provider",
-            "providerDisplayName",
-            "baseUrl",
-            "id",
-            "name",
-            "maxTokens",
-            "contextWindow",
-            "timeoutMs",
-            "streamIdleTimeoutMs"
-          ],
-          "properties": {
-            "provider": {
-              "type": "string",
-              "description": "同时是 providers 映射的键名与 model.provider"
-            },
-            "providerDisplayName": {
-              "type": "string"
-            },
-            "baseUrl": {
-              "type": "string"
-            },
-            "id": {
-              "type": "string"
-            },
-            "name": {
-              "type": "string"
-            },
-            "maxTokens": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "contextWindow": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "timeoutMs": {
-              "type": "integer",
-              "minimum": 1,
-              "description": "共享通道首字节抖动 >10 秒，SDK 默认会误判超时"
-            },
-            "streamIdleTimeoutMs": {
-              "type": "integer",
-              "minimum": 1
-            },
-            "apiKeyEnv": {
-              "type": "string",
-              "description": "主 provider 从哪个环境变量取 key；留空则不带 apiKeyEnv（交给 pi-ai 环境发现兜底）"
-            }
-          }
-        },
-        "web": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "searchApiKeyEnv"
-          ],
-          "properties": {
-            "searchApiKeyEnv": {
-              "type": "string",
-              "description": "联网搜索取哪个环境变量里的 key"
             }
           }
         },
@@ -565,61 +498,6 @@
                 ]
               },
               "description": "业务侧文件面可写作用域；须与 jeecg 侧 DSH_FILES_WRITABLE_SCOPES 一致"
-            }
-          }
-        },
-        "llmDeepseek": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "enabled"
-          ],
-          "properties": {
-            "enabled": {
-              "type": "boolean",
-              "description": "官方 deepseek provider（provider id deepseek-official），凭 DEEPSEEK_API_KEY 认证"
-            },
-            "models": {
-              "type": "array",
-              "description": "会替换插件自带目录，给了就要写全"
-            }
-          },
-          "description": "官方 deepseek 通道开关；需要与主 provider 并存时打开"
-        },
-        "extraProviders": {
-          "type": "object",
-          "description": "主 provider 之外再挂的通道，键即 provider 名",
-          "additionalProperties": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "baseUrl"
-            ],
-            "properties": {
-              "api": {
-                "type": "string"
-              },
-              "baseUrl": {
-                "type": "string",
-                "minLength": 1
-              },
-              "apiKeyEnv": {
-                "type": "string"
-              },
-              "timeoutMs": {
-                "type": "integer",
-                "minimum": 1
-              },
-              "streamIdleTimeoutMs": {
-                "type": "integer",
-                "minimum": 1
-              },
-              "displayName": {
-                "type": "string"
-              },
-              "models": {
-                "type": "array"
-              }
             }
           }
         }
@@ -801,26 +679,115 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "data",
+        "tenantOidcSecret",
+        "skillIngestToken",
         "tenantConfigName"
       ],
-      "description": "凭据与配置对象的来源：values 是唯一来源，本 chart 不建 Secret",
       "properties": {
-        "data": {
-          "type": "object",
-          "description": "键名即容器环境变量名（DEEPSEEK_API_KEY / NEWAPI_API_KEY / DSH_TENANT_OIDC_SECRET …）",
-          "additionalProperties": {
-            "type": "string"
-          }
+        "tenantOidcSecret": {
+          "type": "string"
         },
         "skillIngestToken": {
-          "type": "string",
-          "description": "技能入库共享令牌；tool-skill-publish 缺它拒绝启动"
+          "type": "string"
         },
         "tenantConfigName": {
           "type": "string",
-          "minLength": 1,
-          "description": "租户配置 ConfigMap 的名字，Deployment 按同名挂载"
+          "minLength": 1
+        }
+      }
+    },
+    "models": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "default",
+        "channels"
+      ],
+      "description": "模型通道：一个通道一块，key/端点/模型都在块内",
+      "properties": {
+        "default": {
+          "type": "string"
+        },
+        "channels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "models"
+            ],
+            "properties": {
+              "plugin": {
+                "type": "string",
+                "enum": [
+                  "llm-pi-ai",
+                  "llm-deepseek"
+                ]
+              },
+              "api": {
+                "type": "string"
+              },
+              "baseUrl": {
+                "type": "string"
+              },
+              "apiKey": {
+                "type": "string",
+                "description": "这个通道自己的 key，与 baseUrl 同行"
+              },
+              "displayName": {
+                "type": "string"
+              },
+              "timeoutMs": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "streamIdleTimeoutMs": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "models": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "maxTokens": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "contextWindow": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "inputModalities": {
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "web": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "searchApiKey": {
+          "type": "string"
+        },
+        "searchApiKeyEnv": {
+          "type": "string"
         }
       }
     }
