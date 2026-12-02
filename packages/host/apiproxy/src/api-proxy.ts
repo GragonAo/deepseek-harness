@@ -9,6 +9,7 @@ import { homedir } from 'node:os'
 import { dirname } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
+import { REMOTE_EVENTS_SERVICE } from './remote-events.ts'
 import type { RemoteSessionEventBatch, RemoteSessionEventSource } from './remote-events.ts'
 import type { Agent, ModelSelection, ModelSelectionRef, AgentOptions, AgentStatus } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-presets/types'
@@ -4495,7 +4496,10 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         ]
         // 跨副本事件：本副本没有该会话的生产者时，才能由这条源补上它的实时事件。
         // 本副本自己在跑的会话不经过这里——那样会同一条事件推两遍。
+        // 优先用配置注入的源；否则看服务表里有没有持久化层提供的那个（spine 的挂载顺序
+        // 早于持久化，构造期取不到，只能在开流的时候找）。
         const remote = defaults.remoteSessionEvents
+          ?? ctx.get(REMOTE_EVENTS_SERVICE as never) as RemoteSessionEventSource | undefined
         if (remote !== undefined) {
           disposers.push(remote.onEvents((batch: RemoteSessionEventBatch) => {
             if (ctx.sessions.list().some(session => session.id === batch.sessionId)) return

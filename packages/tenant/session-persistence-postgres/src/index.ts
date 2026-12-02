@@ -108,6 +108,8 @@ export class PostgresSessionPersistence extends SessionPersistence {
     })
     // The store maintains the conversation index in the same transactions as
     // the logs it indexes, so serving it needs no second pool or second owner.
+    // 跨副本事件源：与 api-proxy 的 RemoteSessionEventSource 结构一致，按固定名字登记。
+    ctx.provide('remoteSessionEvents', this.remoteEvents as never)
     ctx.provide('sessionIndex', {
       statsOf: (user: string) => this.store.statsOf(user),
       reindex: (tenant: string) => this.store.reindex(tenant),
