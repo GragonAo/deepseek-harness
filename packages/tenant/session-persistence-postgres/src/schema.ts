@@ -7,6 +7,7 @@
  */
 
 import type { SqlExecutor } from './executor.ts'
+import { LEASE_TABLE } from './lease.ts'
 
 /**
  * 对话索引表，一行一个会话。
@@ -19,6 +20,7 @@ export const INDEX_TABLE = 'session_index'
 /** 每租户分区与共享索引表的幂等物化。 */
 export class PostgresSchema {
   private ensuredIndex: Promise<void> | undefined
+  private ensuredLease: Promise<void> | undefined
   private readonly ensuredSchemas = new Map<string, Promise<void>>()
 
   /**
@@ -54,6 +56,22 @@ export class PostgresSchema {
   }
 
   /**
+   * 确保沙箱租约表存在，一个进程只发一次。
+   *
+   * 多副本宿主靠它协调沙箱归属：没有这张表就退回单副本（1 副本时租约仍是可用的，
+   * 只是没有第二个副本参与竞争）。
+   * @returns 物化完成的 promise。
+   */
+  ensureLease(): Promise<void> {
+    const existing = this.ensuredLease
+    if (existing !== undefined) return existing
+    const pending = this.materializeLease()
+    this.ensuredLease = pending
+    pending.catch(() => { this.ensuredLease = undefined })
+    return pending
+  }
+
+  /**
    * 建出共享索引表。每个租户分区的物化也会确保它，所以只走追加路径的部署不会多发一条。
    */
   private async materializeIndex(): Promise<void> {
@@ -70,6 +88,26 @@ export class PostgresSchema {
       PRIMARY KEY (tenant_id, user_id, session_id)
     )`)
     await this.executor.query(`CREATE INDEX IF NOT EXISTS ${INDEX_TABLE}_user ON ${INDEX_TABLE} (user_id)`)
+  }
+
+  /**
+   * 建出沙箱租约表：一行一个沙箱，`owner_pod + generation` 标识当前持有者。
+   *
+   * 索引按「租户+主体」（reconcile 按主体对账）与 `expires_at`（找可接管的过期租约）。
+   */
+  private async materializeLease(): Promise<void> {
+    await this.executor.query(`CREATE TABLE IF NOT EXISTS ${LEASE_TABLE} (
+      sandbox_id text PRIMARY KEY,
+      tenant_id text NOT NULL,
+      user_id text NOT NULL,
+      owner_pod text NOT NULL,
+      generation bigint NOT NULL DEFAULT 1,
+      granted_at timestamptz NOT NULL DEFAULT now(),
+      renewed_at timestamptz NOT NULL DEFAULT now(),
+      expires_at timestamptz NOT NULL
+    )`)
+    await this.executor.query(`CREATE INDEX IF NOT EXISTS ${LEASE_TABLE}_owner ON ${LEASE_TABLE} (tenant_id, user_id)`)
+    await this.executor.query(`CREATE INDEX IF NOT EXISTS ${LEASE_TABLE}_expiry ON ${LEASE_TABLE} (expires_at)`)
   }
 
   /**

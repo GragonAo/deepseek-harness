@@ -34,6 +34,8 @@ import { PostgresSessionStore } from './store.ts'
 import type { SqlExecutor } from './executor.ts'
 
 export { PostgresSessionStore } from './store.ts'
+export { SandboxLeaseClient, LEASE_TABLE, DEFAULT_LEASE_TTL_SECONDS } from './lease.ts'
+export type { SandboxLease, SandboxLeaseKey } from './lease.ts'
 export type { SqlExecutor } from './executor.ts'
 
 /** Plugin configuration. */
