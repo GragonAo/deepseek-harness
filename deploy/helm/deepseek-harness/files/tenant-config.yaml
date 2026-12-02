@@ -206,9 +206,11 @@ plugins:
     config:
       providers:
         {{ .Values.tenantConfig.model.provider }}:
-          api: openai-completions
+          api: {{ .Values.tenantConfig.model.api | default "openai-completions" }}
           baseURL: {{ .Values.tenantConfig.model.baseUrl }}
-          apiKeyEnv: NEWAPI_API_KEY
+          {{- with .Values.tenantConfig.model.apiKeyEnv }}
+          apiKeyEnv: {{ . }}
+          {{- end }}
           # 这条共享通道实测首字节 1.5-4.2 秒、抖动时 >10 秒；SDK 默认 10 秒会误判为超时
           timeoutMs: {{ .Values.tenantConfig.model.timeoutMs }}
           streamIdleTimeoutMs: {{ .Values.tenantConfig.model.streamIdleTimeoutMs }}
@@ -218,6 +220,30 @@ plugins:
               name: {{ .Values.tenantConfig.model.name }}
               maxTokens: {{ .Values.tenantConfig.model.maxTokens | int }}
               contextWindow: {{ .Values.tenantConfig.model.contextWindow | int }}
+        {{- /*
+        站点额外要挂的 provider（除上面那个之外的），键即 provider 名。
+        运维层只要在 values 里加一段，就能多挂一个通道（例如官方的 deepseek-official），
+        不必手改渲染出来的 Secret —— 手改的那份会在下次 helm upgrade 时被覆盖回去。
+        */}}
+        {{- range $name, $p := (.Values.tenantConfig.extraProviders | default dict) }}
+        {{ $name }}:
+          api: {{ $p.api | default "openai-completions" }}
+          baseURL: {{ $p.baseUrl }}
+          {{- with $p.apiKeyEnv }}
+          apiKeyEnv: {{ . }}
+          {{- end }}
+          {{- with $p.timeoutMs }}
+          timeoutMs: {{ . }}
+          {{- end }}
+          {{- with $p.streamIdleTimeoutMs }}
+          streamIdleTimeoutMs: {{ . }}
+          {{- end }}
+          displayName: {{ $p.displayName | default $name }}
+          {{- with $p.models }}
+          models:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+        {{- end }}
   compaction-basic:
     enabled: true
     config:
@@ -229,9 +255,17 @@ plugins:
       thresholdChars: 32768
       headChars: 24576
       tailChars: 4096
-  # 默认关着：这套部署只用一个 provider，多挂一个会让 model.provider 的解析多一处来源。
+  # 官方 deepseek provider（provider id = deepseek-official）。默认关：只用一个通道时多挂一个会让
+  # model.provider 的解析多一处来源。站点需要「官方通道 + 共享网关通道」并存时，在运维层
+  # values 里置 tenantConfig.llmDeepseek.enabled=true —— 它凭 DEEPSEEK_API_KEY 认证。
   llm-deepseek:
-    enabled: false
+    enabled: {{ .Values.tenantConfig.llmDeepseek.enabled | default false }}
+    {{- with .Values.tenantConfig.llmDeepseek.models }}
+    config:
+      # models 会**替换**插件自带目录，所以站点要写就写全（否则没列出的 model id 会消失）
+      models:
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
   tool-skill-publish:
     enabled: true
     config:

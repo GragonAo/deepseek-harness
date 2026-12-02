@@ -274,6 +274,9 @@ tenantConfig:
     provider: newapi
     providerDisplayName: newapi
     baseUrl: https://coding.300188.cn/v1
+    # 这个 provider 从哪个环境变量取 key。留空 = 不带 apiKeyEnv（由 pi-ai 自己的环境发现兜底）；
+    # 站点换网关改这里，别去手改渲染出来的 Secret —— 那份会在下次 helm upgrade 时被覆盖回去。
+    apiKeyEnv: NEWAPI_API_KEY
     id: deepseek-v4.1-flash
     name: DeepSeek V4.1 Flash
     maxTokens: 32768
@@ -281,6 +284,17 @@ tenantConfig:
     # 这条共享通道实测首字节 1.5-4.2 秒、抖动时 >10 秒；SDK 默认 10 秒会误判为超时。
     timeoutMs: 180000
     streamIdleTimeoutMs: 180000
+
+  # 除上面那个之外还要挂的 provider（键即 provider 名）。运维层加一段就能多挂一个通道，
+  # 例：extraProviders: {deepseek-official: {baseUrl: https://api.deepseek.com, apiKeyEnv: DEEPSEEK_API_KEY, models: [...]}}
+  extraProviders: {}
+
+  # 官方 deepseek provider（provider id = deepseek-official），凭 DEEPSEEK_API_KEY 认证。
+  # 需要「官方 + 共享网关」两套通道并存时置 true；只用一套时保持 false，免得 model.provider 多一处来源。
+  # models 会**替换**插件自带目录，给了就要写全。
+  llmDeepseek:
+    enabled: false
+    models: []
 
   web:
     # 联网搜索用哪个环境变量里的 key。本站点走 newapi 通道，所以是 NEWAPI_API_KEY。
