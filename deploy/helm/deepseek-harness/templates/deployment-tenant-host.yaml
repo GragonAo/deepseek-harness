@@ -8,7 +8,7 @@ metadata:
     {{- include "dsh.labels" (dict "root" . "component" $c) | nindent 4 }}
 spec:
   progressDeadlineSeconds: 600
-  replicas: {{ .Values.replicaCount.host }}
+  replicas: {{ .Values.availability.replicas | default 1 }}
   revisionHistoryLimit: 10
   selector:
     matchLabels:
@@ -71,6 +71,11 @@ spec:
             {{- toYaml .Values.resources.tenant | nindent 12 }}
           securityContext:
             {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          lifecycle:
+            preStop:
+              exec:
+                # 先摘流量再给在跑的 SSE 排空时间（Recreate 与滚动都适用）
+                command: ["sh", "-c", "sleep {{ .Values.availability.preStopSleepSeconds | default 15 }}"]
           volumeMounts:
             {{- if .Values.config.mcpClientPatch.mount }}
             # mcp-client 补丁：把 ConfigMap 的 index.js 顶掉镜像里那一份。
@@ -120,7 +125,7 @@ spec:
       # serviceAccount 是 serviceAccountName 的已废弃别名，两个都渲染以兼容旧读者。
       serviceAccount: {{ .Values.serviceAccount.name }}
       serviceAccountName: {{ .Values.serviceAccount.name }}
-      terminationGracePeriodSeconds: 30
+      terminationGracePeriodSeconds: {{ .Values.availability.terminationGracePeriodSeconds | default 60 }}
       volumes:
         {{- if .Values.config.mcpClientPatch.mount }}
         - name: mcp-client-patch

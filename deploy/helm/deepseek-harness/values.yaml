@@ -233,6 +233,23 @@ tenantConfig:
     writableScopes: [session, global]
 
 # -----------------------------------------------------------------------------
+# 可用性：副本 / 滚动 / PDB / 优雅停机
+#
+# 宿主当前只能 1 副本（沙箱归属无 lease，多副本会互相收掉对方沙箱）。
+# 开关先留好：lease 落地后站点把 availability.replicas 调大即可。
+# 单副本 + maxUnavailable=0 会让滚动永远卡住，所以单副本必须配 Recreate（见 README）。
+# -----------------------------------------------------------------------------
+availability:
+  replicas: 1
+  maxUnavailable: 0
+  maxSurge: 1
+  preStopSleepSeconds: 15
+  terminationGracePeriodSeconds: 60
+  pdb:
+    enabled: true
+    minAvailable: 1
+
+# -----------------------------------------------------------------------------
 # 探针
 #
 # readiness/liveness 的取值沿用站点基线，别随手改数字。

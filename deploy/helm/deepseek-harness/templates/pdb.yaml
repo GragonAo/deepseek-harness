@@ -1,0 +1,17 @@
+{{- if .Values.availability.pdb.enabled }}
+{{- /* 单副本时 minAvailable=1 会阻塞节点维护，所以只在多副本时渲染。 */}}
+{{- if gt (int (.Values.availability.replicas | default 1)) 1 }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ .Values.names.tenantHost }}
+  namespace: {{ include "dsh.namespace" . }}
+  labels:
+    {{- include "dsh.labels" (dict "root" . "component" .Values.names.tenantHost) | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.availability.pdb.minAvailable | default 1 }}
+  selector:
+    matchLabels:
+      app: {{ .Values.names.tenantHost }}
+{{- end }}
+{{- end }}
