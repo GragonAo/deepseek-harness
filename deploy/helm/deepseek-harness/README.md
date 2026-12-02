@@ -137,3 +137,20 @@ kubectl -n dsh describe pod -l app=dsh-tenant-host
 
 这些值每个环境都不同，只写在站点 values 里，不进仓库。`secrets.llm.key` 与
 `skillIngest.key` 同理由站点注入；`skillIngest` 缺席时 `tool-skill-publish` 拒绝启动（设计如此）。
+
+### 模型通道与凭据：一个 key 只配一处
+
+租户配置里每个 provider 的 `apiKeyEnv` 只是**指路牌**（告诉插件去读哪个环境变量），值本身
+只放在 `secrets.tenant.data.<变量名>`（渲染成 Secret 后 `envFrom` 进容器）。指路牌的名字按约定
+由 provider 推导，**站点不需要再写一遍**：
+
+| 站点 values 写什么 | 渲染出来的 `apiKeyEnv` |
+|---|---|
+| `tenantConfig.model.provider: newapi` | `NEWAPI_API_KEY` |
+| `tenantConfig.extraProviders.dmxapi.baseUrl: …` | `DMXAPI_API_KEY` |
+| `tenantConfig.extraProviders.deepseek-official.apiKeyEnv: DEEPSEEK_API_KEY` | `DEEPSEEK_API_KEY`（命名不合约定时才显式写） |
+
+`validation.failOnMissing=true` 时还会做交叉校验：provider（含 `extraProviders`、
+`llmDeepseek`）指向的环境变量名必须在 `secrets.tenant.data` 里存在，否则渲染期点名
+（以前这类错要等运行期才暴露成 `no credential for provider route "xxx"`）。
+`secrets.tenant.create=false`（Secret 由部署机维护）时 chart 看不到内容，该项检查跳过。
