@@ -138,4 +138,22 @@ export class SandboxLeaseClient {
       expiresAt: new Date(String(row.expires_at)).toISOString(),
     }))
   }
+
+  /**
+   * 列出全部租约（跨租户），供 reconcile 发现"Pod 都不在了、租约还挂着"的租户。
+   * @returns 全部租约。
+   */
+  async listAll(): Promise<SandboxLease[]> {
+    const rows = await this.executor.query(
+      `SELECT sandbox_id, tenant_id, user_id, owner_pod, generation, expires_at FROM ${LEASE_TABLE}`,
+    )
+    return rows.map(row => ({
+      sandboxId: String(row.sandbox_id),
+      tenantId: String(row.tenant_id),
+      userId: String(row.user_id),
+      ownerPod: String(row.owner_pod),
+      generation: Number(row.generation),
+      expiresAt: new Date(String(row.expires_at)).toISOString(),
+    }))
+  }
 }

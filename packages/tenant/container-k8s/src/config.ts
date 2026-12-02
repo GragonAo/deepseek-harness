@@ -153,6 +153,15 @@ export interface SandboxLeasePort {
    * @returns 该租户的租约。
    */
   listTenant(tenantId: string): Promise<readonly SandboxLeaseRecord[]>
+
+  /**
+   * 列出全部租约（跨租户）。
+   *
+   * reconcile 必须用它：只按 Pod 里出现的租户去对账的话，一个"Pod 全没了、租约还在"的租户
+   * 永远不会被遍历到，那些租约就永久挂空、别的副本再也抢不到。
+   * @returns 全部租约。
+   */
+  listAll(): Promise<readonly SandboxLeaseRecord[]>
 }
 
 /** 一条租约的身份：沙箱 Pod 名 + 它所属的租户与主体。 */

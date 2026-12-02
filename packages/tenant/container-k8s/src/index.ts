@@ -163,6 +163,12 @@ export class K8sContainerRuntime extends ContainerRuntime {
     namespace: z.string().description('Namespace the sandbox Pods are created in.'),
     image: z.string().description('Sandbox container image reference.'),
     kubectlBinary: z.string().default('kubectl'),
+    // 沙箱归属租约：外部注入的端口对象（不可序列化，故用 any；缺省即单副本语义）。
+    lease: z.any().default(undefined as unknown as SandboxLeasePort),
+    // 本副本的宿主 Pod 名，作为租约 owner；缺省取 HOSTNAME。
+    ownerPod: z.string(),
+    // reconcile 周期（毫秒）；0 表示只在启动时跑一次。
+    reconcileIntervalMs: z.natural().default(15_000),
     imagePullPolicy: z.string().default('IfNotPresent'),
     toolExecPort: z.natural().min(1).default(8642),
     workDir: z.string().default(DEFAULT_WORK_DIR),
@@ -976,15 +982,20 @@ export class K8sContainerRuntime extends ContainerRuntime {
     const lease = this.lease
     if (lease === undefined) return
     const pods = await this.listManagedPods()
+    const allLeases = await lease.listAll()
     const byTenant = new Map<string, typeof pods>()
     for (const pod of pods) {
       const list = byTenant.get(pod.tenantId) ?? []
       list.push(pod)
       byTenant.set(pod.tenantId, list)
     }
+    // 租户集合必须并上"只有租约、没有 Pod"的那些租户：否则它们的租约永久挂空。
+    for (const record of allLeases) {
+      if (!byTenant.has(record.tenantId)) byTenant.set(record.tenantId, [])
+    }
 
     for (const [tenantId, tenantPods] of byTenant) {
-      const leases = await lease.listTenant(tenantId)
+      const leases = allLeases.filter(l => l.tenantId === tenantId)
       const byPod = new Map(leases.map(l => [l.sandboxId, l]))
       const podNames = new Set(tenantPods.map(p => p.name))
 
@@ -1007,6 +1018,24 @@ export class K8sContainerRuntime extends ContainerRuntime {
             'container-k8s: adopted orphan sandbox %s for tenant %s subject %s (phase %s, generation %d)',
             pod.name, tenantId, pod.subject, pod.phase, claimed.generation,
           )
+        }
+      }
+
+      // 拆分脑防护：先续约自己持有的那些。续约失败说明所有权已被别人拿走（我的租约过期后
+      // 被接管），此刻必须立刻丢掉本地引用——继续按缓存往那个沙箱写，就是两个宿主同时操作它。
+      for (const record of leases) {
+        if (record.ownerPod !== this.ownerPod) continue
+        if (Date.parse(record.expiresAt) <= Date.now()) continue
+        const renewed = await lease.renew(
+          { sandboxId: record.sandboxId, tenantId, userId: record.userId }, this.ownerPod, record.generation,
+        )
+        if (renewed) continue
+        this.ctx.logger.warn(
+          'container-k8s: lost lease on sandbox %s for tenant %s subject %s (generation %d): dropping local reference',
+          record.sandboxId, tenantId, record.userId, record.generation,
+        )
+        for (const [key, cached] of this.sandboxes) {
+          if (cached.podName === record.sandboxId) this.sandboxes.delete(key)
         }
       }
 
