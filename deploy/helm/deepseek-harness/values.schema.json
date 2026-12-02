@@ -766,7 +766,12 @@
                       "minimum": 0
                     },
                     "inputModalities": {
-                      "type": "array"
+                      "type": "array",
+                      "description": "llm-deepseek 的模态声明；llm-pi-ai 用 input"
+                    },
+                    "input": {
+                      "type": "array",
+                      "description": "llm-pi-ai 的模态声明（如 [text, image]）；llm-deepseek 用 inputModalities"
                     }
                   },
                   "required": [
