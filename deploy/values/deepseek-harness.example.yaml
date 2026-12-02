@@ -49,10 +49,14 @@ models:
       plugin: llm-deepseek
       apiKey: ""                  # TODO 官方 deepseek key
       models:
+        # models 会**替换**插件自带目录：没写的字段就等于没声明。
+        # inputModalities 漏了会让图片读取直接报 "does not declare image input"。
         - id: deepseek-v4-flash
           name: DeepSeek V4 Flash
+          inputModalities: [text, image]
         - id: deepseek-v4-pro
           name: DeepSeek V4 Pro
+          inputModalities: [text, image]
     newapi:
       api: openai-completions
       baseUrl: https://coding.300188.cn/v1
