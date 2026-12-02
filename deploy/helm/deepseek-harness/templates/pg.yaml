@@ -39,14 +39,8 @@ spec:
             - name: POSTGRES_DB
               value: {{ $mw.name | quote }}
             - name: POSTGRES_PASSWORD
-              {{- if $p.existingSecret }}
-              valueFrom:
-                secretKeyRef:
-                  name: {{ $p.existingSecret }}
-                  key: POSTGRES_PASSWORD
-              {{- else }}
-              value: {{ required "middleware.database.password 必填（或改用 provision.existingSecret）" $mw.password | quote }}
-              {{- end }}
+              value: {{ required "middleware.database.password 必填（必填：站点 values 直接给口令，本 chart 不建 Secret）" $mw.password | quote }}
+
             - name: PGDATA
               value: /var/lib/postgresql/data/pgdata
           volumeMounts:

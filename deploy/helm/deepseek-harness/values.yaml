@@ -93,7 +93,6 @@ middleware:
       # 资源名固定为 dsh-pg 与 dsh-pgdata：宿主按 database.host 解析，改名即断连。
       storage: 10Gi
       storageClass: rook-ceph-block
-      existingSecret: ""
       resources: {}
 
 # -----------------------------------------------------------------------------
