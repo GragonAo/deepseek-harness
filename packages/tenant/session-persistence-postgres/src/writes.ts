@@ -22,6 +22,14 @@ import { INDEX_TABLE } from './schema.ts'
 const EVENT_ROWS_PER_STATEMENT = 200
 
 /**
+ * 会话事件的通知频道。
+ *
+ * 一次 flush 只发一条通知（载荷是 `<schema>:<session>:<maxSeq>`），它只说「到这个 seq 为止都落库了」，
+ * 不携带任何事件内容：读端按自己的水位从会话日志补齐，因此丢一条通知只会让流晚一拍，不会损坏数据。
+ */
+export const EVENT_NOTIFY_CHANNEL = 'dsh_session_events'
+
+/**
  * 把事件作为多行 INSERT 追加，按 {@link EVENT_ROWS_PER_STATEMENT} 行切语句。
  * @param tx - 这次 flush 的事务执行器。
  * @param schema - 租户分区 schema。
@@ -47,6 +55,11 @@ export async function insertEvents(
       `INSERT INTO ${schema}.session_event (id, user_id, seq, event) VALUES ${rows.join(', ')}`,
       values,
     )
+  }
+  // 与插入同一个事务：能读到这些事件的副本，也就一定能收到这条通知。
+  const last = events[events.length - 1]
+  if (last !== undefined) {
+    await tx.query('SELECT pg_notify($1, $2)', [EVENT_NOTIFY_CHANNEL, `${schema}:${id}:${String(last.seq)}`])
   }
 }
 
