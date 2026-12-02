@@ -4,9 +4,7 @@
 # 把标了 TODO 的值换成本环境真实值，然后 ./helm-deploy.sh deepseek-harness。
 # 仓库里的 values.yaml 只是结构默认值：模型网关、凭据、地址一律不写在里面。
 #
-# 本文件**不含任何真值**：密钥留空，缺传时 chart 会直接渲染失败或运行时报错，
-# 而不是悄悄用某个默认值。本 chart 不再建任何 Secret —— 凭据就是下面 credentials.data，
-# 配置正文渲染成 ConfigMap。
+# 本 chart 不建任何 Secret：凭据直接渲染成容器 env，配置正文渲染成 ConfigMap。
 
 namespace: dsh-test
 site:
@@ -29,15 +27,49 @@ service:
     nodePort: 31788
 
 # -----------------------------------------------------------------------------
-# 凭据（键名即容器环境变量名）与配置对象名
+# 与任何模型通道无关的凭据：只放这三项
 # -----------------------------------------------------------------------------
 credentials:
-  data:
-    DEEPSEEK_API_KEY: ""          # TODO 官方 deepseek 通道 key（llm-deepseek 用）
-    NEWAPI_API_KEY: ""            # TODO 网关通道 key（provider 名 newapi 推导出的变量名）
-    DSH_TENANT_OIDC_SECRET: ""    # TODO 租户 OIDC 密钥，缺了管理面调用报 INVALID_TOKEN
-  skillIngestToken: ""            # TODO 技能入库令牌，缺了 tool-skill-publish 拒绝启动
-  tenantConfigName: dsh-tenant-config   # 配置正文 ConfigMap 名，Deployment 同名挂载
+  tenantOidcSecret: ""          # TODO 租户 OIDC 密钥，缺了管理面调用报 INVALID_TOKEN
+  skillIngestToken: ""          # TODO 技能入库令牌，缺了 tool-skill-publish 拒绝启动
+  tenantConfigName: dsh-tenant-config
+
+# -----------------------------------------------------------------------------
+# 模型通道：一个通道一块，key 与它的端点、模型写在一起
+#
+# apiKey 就是该通道自己的 key（不需要再配环境变量：宿主解析顺序是 inline apiKey →
+# apiKeyEnv → pi-ai 环境发现）。
+# plugin 省略 = llm-pi-ai（OpenAI 兼容网关）；plugin: llm-deepseek = 官方插件
+# （provider id deepseek-official，models 留空则用插件自带目录）。
+# -----------------------------------------------------------------------------
+models:
+  default: deepseek-official      # 默认通道名，必须在 channels 里
+  channels:
+    deepseek-official:
+      plugin: llm-deepseek
+      apiKey: ""                  # TODO 官方 deepseek key
+      models:
+        - id: deepseek-v4-flash
+          name: DeepSeek V4 Flash
+        - id: deepseek-v4-pro
+          name: DeepSeek V4 Pro
+    newapi:
+      api: openai-completions
+      baseUrl: https://coding.300188.cn/v1
+      apiKey: ""                  # TODO 该网关的 key（选它做默认通道时才会用到）
+      displayName: newapi
+      timeoutMs: 180000           # 网关通道首字节抖动大，别用 SDK 默认 10 秒
+      streamIdleTimeoutMs: 180000
+      models:
+        - id: deepseek-v4.1-flash
+          name: DeepSeek V4.1 Flash
+          maxTokens: 32768
+          contextWindow: 1000000
+
+web:
+  # 联网搜索：key 与它的变量名放一起；留空 = 不带这一段，插件用自己的环境发现。
+  searchApiKey: ""
+  searchApiKeyEnv: ""
 
 persistence:
   workspace:
@@ -51,30 +83,3 @@ persistence:
     enabled: true
     name: shared-assets
     mountPath: /opt/assets
-
-# -----------------------------------------------------------------------------
-# 模型通道（站点必填；chart 的 values.yaml 里这些键全是空）
-#
-# 只写 provider / baseUrl / id / name：apiKeyEnv 由 provider 名推导（newapi → NEWAPI_API_KEY），
-# 值放在上面 credentials.data 里。命名不合约定时才额外写 apiKeyEnv（如 deepseek-official 读 DEEPSEEK_API_KEY）。
-# validation.failOnMissing: true 时，推导出的变量名不在 credentials.data 里会渲染期直接失败。
-# -----------------------------------------------------------------------------
-tenantConfig:
-  model:
-    provider: newapi
-    providerDisplayName: newapi
-    baseUrl: https://coding.300188.cn/v1
-    id: deepseek-v4.1-flash
-    name: DeepSeek V4.1 Flash
-    maxTokens: 32768
-    contextWindow: 1000000
-    timeoutMs: 180000
-    streamIdleTimeoutMs: 180000
-  web:
-    searchApiKeyEnv: NEWAPI_API_KEY
-  # 额外通道（可选）：键即 provider 名
-  extraProviders: {}
-  # 官方 deepseek provider（deepseek-official），凭 DEEPSEEK_API_KEY；与网关通道并存时打开
-  llmDeepseek:
-    enabled: true
-    models: []
