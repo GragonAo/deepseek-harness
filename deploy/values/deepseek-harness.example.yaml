@@ -77,7 +77,9 @@ tenantConfig:
     provider: newapi                      # provider 名，会写进 tenants 的 model.provider
     providerDisplayName: newapi           # 前端模型列表里显示的名字
     baseUrl: https://coding.300188.cn/v1  # 该 provider 的接口地址
-    apiKeyEnv: NEWAPI_API_KEY             # 从哪个环境变量取 key（secrets.tenant.data 里的键名）
+    # apiKeyEnv 一般不用写：按约定由 provider 推导（newapi → NEWAPI_API_KEY），
+    # 推导出来的名字必须出现在 secrets.tenant.data 里，否则渲染期（failOnMissing）就报。
+    # 只在命名不合约定时才写，例如 deepseek-official 实际读 DEEPSEEK_API_KEY。
     id: deepseek-v4.1-flash               # 默认模型 id，要与租户配置里的 model.model 一致
     name: DeepSeek V4.1 Flash
     maxTokens: 32768

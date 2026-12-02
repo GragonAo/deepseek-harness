@@ -279,7 +279,9 @@ tenantConfig:
     provider: ''
     providerDisplayName: ''
     baseUrl: ''
-    # 这个 provider 从哪个环境变量取 key；留空 = 不带 apiKeyEnv（交给 pi-ai 环境发现兜底）
+    # 凭据环境变量名通常**不用填**：按约定由 provider 推导（newapi → NEWAPI_API_KEY）。
+    # 只有命名不合约定时才写，例如官方通道 deepseek-official 读的是 DEEPSEEK_API_KEY。
+    # 值一律只放在 secrets.tenant.data 里（那里是真值，这里只是"去读哪个变量"）。
     apiKeyEnv: ''
     id: ''
     name: ''

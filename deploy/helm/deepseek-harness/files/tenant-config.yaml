@@ -217,9 +217,8 @@ plugins:
         {{ .Values.tenantConfig.model.provider }}:
           api: {{ .Values.tenantConfig.model.api | default "openai-completions" }}
           baseURL: {{ .Values.tenantConfig.model.baseUrl }}
-          {{- with .Values.tenantConfig.model.apiKeyEnv }}
-          apiKeyEnv: {{ . }}
-          {{- end }}
+          {{- /* 指路牌：按约定由 provider 推导；命名不合约定时用 apiKeyEnv 覆盖。值在 Secret 里。 */}}
+          apiKeyEnv: {{ include "dsh.apiKeyEnvName" (dict "provider" .Values.tenantConfig.model.provider "explicit" .Values.tenantConfig.model.apiKeyEnv) }}
           # 网关类通道实测首字节 1.5-4.2 秒、抖动时 >10 秒；SDK 默认 10 秒会误判为超时
           timeoutMs: {{ .Values.tenantConfig.model.timeoutMs }}
           streamIdleTimeoutMs: {{ .Values.tenantConfig.model.streamIdleTimeoutMs }}
@@ -239,9 +238,7 @@ plugins:
         {{ $name }}:
           api: {{ $p.api | default "openai-completions" }}
           baseURL: {{ $p.baseUrl }}
-          {{- with $p.apiKeyEnv }}
-          apiKeyEnv: {{ . }}
-          {{- end }}
+          apiKeyEnv: {{ include "dsh.apiKeyEnvName" (dict "provider" $name "explicit" $p.apiKeyEnv) }}
           {{- with $p.timeoutMs }}
           timeoutMs: {{ . }}
           {{- end }}

@@ -112,10 +112,55 @@ configMap:
 {{- $missing = append $missing "tenantConfig.model.id（默认模型 id，须与租户配置里的 model.model 一致）" -}}
 {{- end -}}
 {{- end -}}
+{{- /*
+凭据交叉校验：租户配置里的 apiKeyEnv 是一块「指路牌」，只说明去读哪个环境变量；值在
+secrets.tenant.data（chart 渲染成 Secret 后 envFrom 进容器）。名字按约定由 provider 推导，
+写错或 Secret 里缺键时运行期才报 "no credential for provider route"——太晚，这里在渲染期点名。
+secrets.tenant.create=false 时 Secret 由部署机维护，chart 看不到内容，跳过这项检查。
+*/}}
+{{- if .Values.secrets.tenant.create -}}
+{{- $data := (.Values.secrets.tenant.data | default dict) -}}
+{{- with .Values.tenantConfig.model.provider -}}
+{{- $env := include "dsh.apiKeyEnvName" (dict "provider" . "explicit" $.Values.tenantConfig.model.apiKeyEnv) -}}
+{{- if not (hasKey $data $env) -}}
+{{- $missing = append $missing (printf "secrets.tenant.data.%s（%s 通道的 key）" $env .) -}}
+{{- end -}}
+{{- end -}}
+{{- range $name, $p := (.Values.tenantConfig.extraProviders | default dict) -}}
+{{- $env := include "dsh.apiKeyEnvName" (dict "provider" $name "explicit" $p.apiKeyEnv) -}}
+{{- if not (hasKey $data $env) -}}
+{{- $missing = append $missing (printf "secrets.tenant.data.%s（%s 通道的 key）" $env $name) -}}
+{{- end -}}
+{{- end -}}
+{{- if .Values.tenantConfig.llmDeepseek.enabled -}}
+{{- if not (hasKey $data "DEEPSEEK_API_KEY") -}}
+{{- $missing = append $missing "secrets.tenant.data.DEEPSEEK_API_KEY（llm-deepseek 通道的 key）" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- if .Values.validation.failOnMissing -}}
 {{- if $missing -}}
 {{- fail (printf "以下必填项为空，拒绝渲染：%s" (join "、" $missing)) -}}
 {{- end -}}
 {{- end -}}
 {{- join "、" $missing -}}
+{{- end -}}
+
+{{/*
+provider 对应的凭据环境变量名。
+
+租户配置里的 apiKeyEnv 只说明「去读哪个环境变量」，值本身在 secrets.tenant.data 里（渲染成
+Secret 后 envFrom 进容器）。名字不必每处各写一遍：按约定 `provider` 大写 + 非字母数字转下划线 +
+`_API_KEY`，站点只在命名不合约定时用 apiKeyEnv 覆盖（例如官方通道 deepseek-official 读的是
+DEEPSEEK_API_KEY，而不是推导出来的 DEEPSEEK_OFFICIAL_API_KEY）。
+
+用法：{{ include "dsh.apiKeyEnvName" (dict "provider" "newapi" "explicit" "") }} → NEWAPI_API_KEY
+*/}}
+{{- define "dsh.apiKeyEnvName" -}}
+{{- if .explicit -}}
+{{- .explicit -}}
+{{- else -}}
+{{- $name := .provider | toString | upper | regexReplaceAll "[^A-Z0-9]+" "_" | trimAll "_" -}}
+{{- printf "%s_API_KEY" $name -}}
+{{- end -}}
 {{- end -}}
