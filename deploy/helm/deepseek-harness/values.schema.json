@@ -614,6 +614,10 @@
             "streamIdleTimeoutMs": {
               "type": "integer",
               "minimum": 1
+            },
+            "apiKeyEnv": {
+              "type": "string",
+              "description": "主 provider 从哪个环境变量取 key；留空则不带 apiKeyEnv（交给 pi-ai 环境发现兜底）"
             }
           }
         },
@@ -673,6 +677,61 @@
                 ]
               },
               "description": "业务侧文件面可写作用域；须与 jeecg 侧 DSH_FILES_WRITABLE_SCOPES 一致"
+            }
+          }
+        },
+        "llmDeepseek": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "description": "官方 deepseek provider（provider id deepseek-official），凭 DEEPSEEK_API_KEY 认证"
+            },
+            "models": {
+              "type": "array",
+              "description": "会替换插件自带目录，给了就要写全"
+            }
+          },
+          "description": "官方 deepseek 通道开关；需要与主 provider 并存时打开"
+        },
+        "extraProviders": {
+          "type": "object",
+          "description": "主 provider 之外再挂的通道，键即 provider 名",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "baseUrl"
+            ],
+            "properties": {
+              "api": {
+                "type": "string"
+              },
+              "baseUrl": {
+                "type": "string",
+                "minLength": 1
+              },
+              "apiKeyEnv": {
+                "type": "string"
+              },
+              "timeoutMs": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "streamIdleTimeoutMs": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "displayName": {
+                "type": "string"
+              },
+              "models": {
+                "type": "array"
+              }
             }
           }
         }
