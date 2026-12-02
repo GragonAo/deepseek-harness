@@ -10,6 +10,8 @@
 
 import { SandboxLeaseClient } from './lease.ts'
 import { PostgresSchema } from './schema.ts'
+import { SessionEventFeed } from './session-event-feed.ts'
+import { createPgSessionEventChannel } from './session-event-channel.ts'
 
 import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
@@ -67,6 +69,7 @@ export class PostgresSessionPersistence extends SessionPersistence {
 
   private readonly store: PostgresSessionStore
   private readonly leaseClient: SandboxLeaseClient
+  private readonly remoteEvents: CrossReplicaSessionEvents
   private readonly coordinator: PersistenceCoordinator<never>
 
   constructor(ctx: Context, public config: Config) {
@@ -79,6 +82,15 @@ export class PostgresSessionPersistence extends SessionPersistence {
     const executor = createPgExecutor(new Pool({ connectionString: config.connectionString }))
     this.store = new PostgresSessionStore(executor)
     this.leaseClient = new SandboxLeaseClient(executor)
+    this.remoteEvents = new CrossReplicaSessionEvents(
+      () => new SessionEventFeed(
+        // 分区名即通知载荷第一段，直接按分区读增量。
+        { readAfter: (partition, sessionId, afterSeq) => this.store.readAfter(partition, sessionId, afterSeq) },
+        createPgSessionEventChannel(config.connectionString, (error) => {
+          ctx.logger.warn('session-persistence-postgres: session event channel failed: %s', error instanceof Error ? error.message : String(error))
+        }),
+      ),
+    )
     // 租约表是宿主多副本协调的前提；建表失败不该拖垮会话存储（单副本部署根本不用它），
     // 但必须留痕——否则多副本时会以「所有副本都抢不到租约」的方式表现。
     ctx.effect(() => {
@@ -100,6 +112,16 @@ export class PostgresSessionPersistence extends SessionPersistence {
       statsOf: (user: string) => this.store.statsOf(user),
       reindex: (tenant: string) => this.store.reindex(tenant),
     })
+  }
+
+  /**
+   * 跨副本会话事件源（与 `host/apiproxy` 的 `RemoteSessionEventSource` 结构兼容）。
+   *
+   * 结构兼容而不是互相 import：本包不依赖 host 层，host 也不依赖数据库实现，
+   * 由 compose 负责把两者接起来。没有订阅者时它不建立 LISTEN 连接。
+   */
+  get remoteSessionEvents(): CrossReplicaSessionEvents {
+    return this.remoteEvents
   }
 
   /**
@@ -209,3 +231,66 @@ export function createPgExecutor(pool: Pool): SqlExecutor {
 }
 
 export default PostgresSessionPersistence
+
+/** 一批远端事件（结构上等同 host/apiproxy 的 RemoteSessionEventBatch）。 */
+export interface CrossReplicaEventBatch {
+  /** 会话 ID。 */
+  sessionId: string
+  /** 按 seq 升序的事件。 */
+  events: readonly SessionEvent[]
+}
+
+/**
+ * 跨副本事件的惰性入口：第一个订阅者到来时才建立 LISTEN 连接，最后一个订阅者离开时停掉。
+ *
+ * 单副本部署里 `events.mux` 从不订阅它，因此那条独占连接根本不会建立。
+ */
+export class CrossReplicaSessionEvents {
+  private readonly listeners = new Set<(batch: CrossReplicaEventBatch) => void>()
+  private feed: SessionEventFeed | undefined
+  private starting: Promise<void> | undefined
+
+  /**
+   * @param createFeed - 建立读端（只有真正需要时才调用）。
+   */
+  constructor(private readonly createFeed: () => SessionEventFeed) {}
+
+  /**
+   * 订阅其它副本产生的会话事件。
+   * @param listener - 每批增量调用一次。
+   * @returns 退订函数；最后一个订阅者离开时关闭 LISTEN 连接。
+   */
+  onEvents(listener: (batch: CrossReplicaEventBatch) => void): () => void {
+    this.listeners.add(listener)
+    this.starting ??= this.start()
+    return () => {
+      this.listeners.delete(listener)
+      if (this.listeners.size > 0) return
+      const feed = this.feed
+      this.feed = undefined
+      this.starting = undefined
+      if (feed !== undefined) void feed.stop()
+    }
+  }
+
+  /** 起读端并把批次分发给所有订阅者。 */
+  private async start(): Promise<void> {
+    const feed = this.createFeed()
+    this.feed = feed
+    await feed.start((batch) => {
+      const event = { sessionId: batch.sessionId, events: batch.events }
+      for (const listener of this.listeners) listener(event)
+    })
+  }
+
+  /**
+   * 记下本副本已投递过的位置（本副本自己产生的会话不该再当远端增量重发）。
+   * @param partition - 租户分区 schema 名。
+   * @param sessionId - 会话 ID。
+   * @param seq - 已投递到的位置。
+   * @returns 无。
+   */
+  markDelivered(partition: string, sessionId: string, seq: number): void {
+    this.feed?.markDelivered(partition, sessionId, seq)
+  }
+}

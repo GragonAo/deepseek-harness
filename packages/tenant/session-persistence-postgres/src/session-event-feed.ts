@@ -28,7 +28,7 @@ export interface SessionEventBatch {
 export interface SessionEventReader {
   /**
    * 读某会话在 `afterSeq` 之后的事件。
-   * @param tenantId - 租户分区 schema 名。
+   * @param tenantId - 租户分区 schema 名（`tenant_<id>`，即通知载荷的第一段）。
    * @param sessionId - 会话 ID。
    * @param afterSeq - 水位（不含）；`-1` 表示整条日志。
    * @returns 按 seq 升序的事件。

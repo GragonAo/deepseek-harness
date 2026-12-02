@@ -9,6 +9,7 @@ import { homedir } from 'node:os'
 import { dirname } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
+import type { RemoteSessionEventBatch, RemoteSessionEventSource } from './remote-events.ts'
 import type { Agent, ModelSelection, ModelSelectionRef, AgentOptions, AgentStatus } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-presets/types'
 import { AttachmentError, admitEncodedImages } from '@deepseek-ai/dsh-attachment'
@@ -740,6 +741,8 @@ export interface ApiProxyDefaults {
    * directory there instead of one path they all share.
    */
   cwd: string
+  /** 跨副本事件源；不注入时 `events.mux` 只分发本进程产生的会话事件（单副本语义）。 */
+  remoteSessionEvents?: RemoteSessionEventSource
   /** Native open-with-default-application; injectable for carrier tests. */
   openPath?: (path: string, signal: AbortSignal) => Promise<void>
   /** Native text-editor handoff; injectable for settings-document tests. */
@@ -4490,6 +4493,23 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             }
           })],
         ]
+        // 跨副本事件：本副本没有该会话的生产者时，才能由这条源补上它的实时事件。
+        // 本副本自己在跑的会话不经过这里——那样会同一条事件推两遍。
+        const remote = defaults.remoteSessionEvents
+        if (remote !== undefined) {
+          disposers.push(remote.onEvents((batch: RemoteSessionEventBatch) => {
+            if (ctx.sessions.list().some(session => session.id === batch.sessionId)) return
+            for (const event of batch.events) {
+              const view = viewFor(ctx, event, callId => backscanArgs(batch.events, callId), undefined)
+              queue.push(frame({
+                type: 'session/event',
+                sessionId: batch.sessionId,
+                event,
+                ...view === undefined ? {} : { view },
+              }))
+            }
+          }))
+        }
         return queue.iterate(signal, () => {
           muxQueues.delete(queue)
           for (const dispose of disposers) dispose()
