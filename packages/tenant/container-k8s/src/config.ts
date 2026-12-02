@@ -109,6 +109,72 @@ export interface AssetMount {
 }
 
 /** Kubernetes 沙箱 provider 的配置。 */
+/**
+ * 沙箱归属租约端口（多副本协调）。
+ *
+ * 由宿主进程注入一份实现（生产是 `@deepseek-ai/dsh-session-persistence-postgres` 的
+ * `SandboxLeaseClient`）。没有注入时 provider 退回单副本语义：谁看见谁收养，不做删除门禁。
+ *
+ * 语义要点（与实现约定，不在这里重复 SQL）：
+ * - `claim` 只有「不存在 / 已过期」才能抢到；抢不到返回 `undefined`，代表别的副本正持有；
+ * - `renew` 返回 `false` 代表所有权已丢，调用方必须放弃本地引用；
+ * - `release` 只删自己那一代。
+ */
+export interface SandboxLeasePort {
+  /**
+   * 抢一条租约。
+   * @param key - 沙箱身份（Pod 名 + 租户 + 主体）。
+   * @param ownerPod - 本副本的宿主 Pod 名。
+   * @returns 抢到时是新代数的租约；被别人持有且未过期时 `undefined`。
+   */
+  claim(key: SandboxLeaseKey, ownerPod: string): Promise<{ generation: number } | undefined>
+
+  /**
+   * 续约。
+   * @param key - 沙箱身份。
+   * @param ownerPod - 本副本的宿主 Pod 名。
+   * @param generation - 本副本自认为的代数。
+   * @returns `false` 代表所有权已丢。
+   */
+  renew(key: SandboxLeaseKey, ownerPod: string, generation: number): Promise<boolean>
+
+  /**
+   * 释放自己那一代租约。
+   * @param key - 沙箱身份。
+   * @param ownerPod - 本副本的宿主 Pod 名。
+   * @param generation - 本副本自认为的代数。
+   * @returns 是否真的删掉了一行。
+   */
+  release(key: SandboxLeaseKey, ownerPod: string, generation: number): Promise<boolean>
+
+  /**
+   * 列出某租户的全部租约，供 reconcile 与真实 Pod 列表对账。
+   * @param tenantId - 租户 ID。
+   * @returns 该租户的租约。
+   */
+  listTenant(tenantId: string): Promise<readonly SandboxLeaseRecord[]>
+}
+
+/** 一条租约的身份：沙箱 Pod 名 + 它所属的租户与主体。 */
+export interface SandboxLeaseKey {
+  /** 沙箱 Pod 名，全局唯一。 */
+  sandboxId: string
+  /** 租户 ID。 */
+  tenantId: string
+  /** 主体（用户）ID。 */
+  userId: string
+}
+
+/** 一条已存在的租约。 */
+export interface SandboxLeaseRecord extends SandboxLeaseKey {
+  /** 当前持有者的宿主 Pod 名。 */
+  ownerPod: string
+  /** 所有权代数。 */
+  generation: number
+  /** 到期时间（ISO 字符串）。 */
+  expiresAt: string
+}
+
 export interface Config {
   /**
    * 沙箱 Pod 所在的命名空间。本 provider 只在这一个命名空间里创建、读取和删除沙箱 Pod，
@@ -116,6 +182,21 @@ export interface Config {
    * 没有默认值：默认值就等于把某一台集群的事实写进包里。
    */
   namespace?: string
+  /**
+   * 沙箱归属租约。给了就启用多副本协调：只删除自己持有（或已过期无主）的沙箱，
+   * 孤儿 Pod 会被收养，租约与真实 Pod 不一致时以 Pod 为准。
+   * 不给则退回单副本语义（当前行为）。
+   */
+  lease?: SandboxLeasePort
+  /**
+   * 本副本的宿主 Pod 名，作为租约的 owner。默认取 `HOSTNAME`；读不到时用 `local`。
+   */
+  ownerPod?: string
+  /**
+   * reconcile 周期（毫秒），默认 15000；置 0 关闭周期对账（启动时仍跑一次）。
+   */
+  reconcileIntervalMs?: number
+
   /** 沙箱容器镜像引用；必须已经存在于节点上。 */
   image?: string
   /** `kubectl` 可执行文件名或绝对路径。 */

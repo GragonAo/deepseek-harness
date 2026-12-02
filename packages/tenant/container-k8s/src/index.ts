@@ -65,7 +65,7 @@ import {
   START_TIMEOUT,
   TRANSPORT_TIMEOUT,
 } from './config.ts'
-import type { AssetMount, Config, PythonSandboxEnv } from './config.ts'
+import type { AssetMount, Config, PythonSandboxEnv, SandboxLeasePort } from './config.ts'
 import { assetKey, isWithin, sandboxMounts } from './mounts.ts'
 import { terminalPhases, describeStatus, parsePodStatus } from './status.ts'
 import type { SandboxStatus } from './status.ts'
@@ -223,6 +223,10 @@ export class K8sContainerRuntime extends ContainerRuntime {
   })
 
   private readonly config: Config
+  /** 本副本的宿主 Pod 名，作为沙箱租约的 owner。 */
+  private readonly ownerPod!: string
+  /** 沙箱归属租约；缺省退回单副本语义（`undefined` 表示未注入）。 */
+  private readonly lease: SandboxLeasePort | undefined
   private readonly runner: ContainerCliRunner
   private readonly pty: ContainerPtyRunner
   private readonly client: ToolExecClient
@@ -331,6 +335,8 @@ export class K8sContainerRuntime extends ContainerRuntime {
     // 这个写法只看配置就能判定。
     if (config.memoryLimit !== undefined) assertQuantity('Config.memoryLimit', config.memoryLimit)
     this.config = config
+    this.ownerPod = config.ownerPod ?? process.env.HOSTNAME ?? 'local'
+    this.lease = config.lease
     this.namespace = namespace
     this.image = config.image
     this.imagePullPolicy = config.imagePullPolicy ?? 'IfNotPresent'
@@ -359,8 +365,21 @@ export class K8sContainerRuntime extends ContainerRuntime {
       void this.reapTerminalSandboxes().catch(() => {
         // 收尸是尽力而为的清洁：失败与成功没有区别，下一次启动还会再收一次，
         // 而这里没有别的行为依赖它的结果。
-      })
+      }).then(() => this.reconcileOnce().catch(() => {
+        // 对账同样尽力而为：租约过期后下一个周期还会再来一次。
+      }))
+      // 周期对账：宿主被杀时留下的租约、被删掉的 Pod、以及无主的孤儿 Pod，
+      // 都靠它把数据库与集群重新对齐。reconcileIntervalMs=0 表示只在启动时跑一次。
+      const intervalMs = this.config.reconcileIntervalMs ?? 15_000
+      const timer = intervalMs > 0 && this.lease !== undefined
+        ? setInterval(() => {
+          void this.reconcileOnce().catch(() => {})
+        }, intervalMs)
+        : undefined
+      // 不让对账定时器把进程钉住（Node 里 unref 后不影响退出）。
+      timer?.unref?.()
       return () => {
+        if (timer !== undefined) clearInterval(timer)
         // 只清本进程的句柄，不删 Pod：裸 Pod 是所有服务同一 (租户, 用户) 的 host 实例共用的
         // 资源，一个实例退出就删掉它，等于拆掉另一个实例正在做的事。空闲回收由沙箱自己按
         // `idleTimeoutMs` 执行，终态的残骸由下一次启动的收尸清掉。
@@ -676,6 +695,14 @@ export class K8sContainerRuntime extends ContainerRuntime {
       // 拒绝服务会让升级瞬间把在跑的每个案件都变成"执行层不存在"，所以按当前 spec 重建，
       // 并把这个沙箱的来历与两边的指纹都记进日志——它丢掉的会话态只能从日志追。
       if (existing.fingerprint !== fingerprint) {
+        if (!await this.claimForReplacement(podName, tenantId, subject, existing.phase)) {
+          // 别的副本正持有这个沙箱：不替换它，按现状收养（生产上表现为「交给别人继续跑」）。
+          this.ctx.logger.info(
+            'container-k8s: keeping sandbox %s for tenant %s subject %s: another replica owns it (phase %s)',
+            podName, tenantId, subject, existing.phase,
+          )
+          return await this.confirmOrRelease(podName, signal)
+        }
         this.ctx.logger.warn(
           'container-k8s: replacing sandbox %s for tenant %s subject %s: it was created from a different spec (recorded %s, local %s)',
           podName, tenantId, subject, existing.fingerprint || '<none>', fingerprint,
@@ -889,6 +916,113 @@ export class K8sContainerRuntime extends ContainerRuntime {
   }
 
   /**
+   * 替换（删除+重建）一个沙箱前确认所有权。
+   *
+   * 终态 Pod 直接放行：它已经跑完，删掉它不会打断任何人的工作。运行中的 Pod 只有在
+   * 「租约空闲/已过期」或「本来就是我持有」时才允许替换——否则另一个副本正在用它。
+   * @param podName - 沙箱 Pod 名。
+   * @param tenantId - 租户 ID。
+   * @param subject - 主体 ID。
+   * @param phase - 该 Pod 当前阶段。
+   * @returns 是否允许替换。
+   */
+  private async claimForReplacement(
+    podName: string, tenantId: string, subject: string, phase: string,
+  ): Promise<boolean> {
+    const lease = this.lease
+    if (lease === undefined) return true
+    if (phase === 'Succeeded' || phase === 'Failed') return true
+    const key = { sandboxId: podName, tenantId, userId: subject }
+    const claimed = await lease.claim(key, this.ownerPod)
+    return claimed !== undefined
+  }
+
+  /**
+   * 列出本 provider 管理的全部沙箱 Pod（reconcile 用）。
+   * @returns Pod 名、阶段与注解里的租户/主体。
+   */
+  private async listManagedPods(): Promise<Array<{ name: string; phase: string; tenantId: string; subject: string }>> {
+    const result = await this.runKubectl(['get', 'pods', '-l', `${MANAGED_LABEL}=true`, '-o', 'json'])
+    if (result.exitCode !== 0) return []
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(result.stdout)
+    } catch {
+      return []
+    }
+    const items = (parsed as { items?: Array<Record<string, unknown>> }).items ?? []
+    return items.flatMap((item) => {
+      const metadata = item.metadata as { name?: string; annotations?: Record<string, string> } | undefined
+      const status = item.status as { phase?: string } | undefined
+      const name = metadata?.name
+      const tenantId = metadata?.annotations?.['dsh.dev/tenant']
+      const subject = metadata?.annotations?.['dsh.dev/subject']
+      if (name === undefined || tenantId === undefined || subject === undefined) return []
+      return [{ name, phase: status?.phase ?? 'Unknown', tenantId, subject }]
+    })
+  }
+
+  /**
+   * 把「租约」与「集群里真实存在的 Pod」对齐一次。
+   *
+   * 以 k8s 为真相源，四个方向都覆盖：
+   * 1. Pod 在、无租约/租约过期 → 抢租约收养（孤儿容器）；抢不到说明别人刚抢到，跳过；
+   * 2. Pod 在、租约被别人持有且未过期 → 不碰（这就是"两个副本互抢"的根治）；
+   * 3. Pod 已终态 → 删 Pod 再释放租约（不留"无租约残留 Pod"）；
+   * 4. 有租约但 Pod 已不存在 → 释放租约（不让租约挂空）。
+   * @returns 无；失败由调用方决定是否重试。
+   */
+  private async reconcileOnce(): Promise<void> {
+    const lease = this.lease
+    if (lease === undefined) return
+    const pods = await this.listManagedPods()
+    const byTenant = new Map<string, typeof pods>()
+    for (const pod of pods) {
+      const list = byTenant.get(pod.tenantId) ?? []
+      list.push(pod)
+      byTenant.set(pod.tenantId, list)
+    }
+
+    for (const [tenantId, tenantPods] of byTenant) {
+      const leases = await lease.listTenant(tenantId)
+      const byPod = new Map(leases.map(l => [l.sandboxId, l]))
+      const podNames = new Set(tenantPods.map(p => p.name))
+
+      for (const pod of tenantPods) {
+        const key = { sandboxId: pod.name, tenantId, userId: pod.subject }
+        const held = byPod.get(pod.name)
+        const live = held !== undefined && Date.parse(held.expiresAt) > Date.now()
+
+        if (pod.phase === 'Succeeded' || pod.phase === 'Failed') {
+          await this.releasePod(pod.name)
+          if (held !== undefined && held.ownerPod === this.ownerPod) {
+            await lease.release(key, this.ownerPod, held.generation)
+          }
+          continue
+        }
+        if (live) continue
+        const claimed = await lease.claim(key, this.ownerPod)
+        if (claimed !== undefined) {
+          this.ctx.logger.info(
+            'container-k8s: adopted orphan sandbox %s for tenant %s subject %s (phase %s, generation %d)',
+            pod.name, tenantId, pod.subject, pod.phase, claimed.generation,
+          )
+        }
+      }
+
+      // 有租约没 Pod：Pod 已被删或已退出，租约必须跟着消失，否则别的副本永远抢不到。
+      for (const record of leases) {
+        if (podNames.has(record.sandboxId)) continue
+        if (record.ownerPod !== this.ownerPod) continue
+        await lease.release(
+          { sandboxId: record.sandboxId, tenantId, userId: record.userId },
+          this.ownerPod, record.generation,
+        )
+      }
+    }
+  }
+
+  /**
    * 收掉本 provider 标签下已经进入终态的沙箱 Pod：沙箱自己的空闲 watchdog 退出后留下的残骸，
    * 以及宿主非优雅退出时没来得及清理的那些。只碰终态阶段——Running/Pending 的 Pod 可能是
    * 另一个副本正在使用的沙箱，删它就是两个实例互相替换对方的工作。
@@ -964,6 +1098,6 @@ export class K8sContainerRuntime extends ContainerRuntime {
 
 export { sandboxMounts, withLocalMountPoint } from './mounts.ts'
 export { parsePodStatus } from './status.ts'
-export type { AssetMount, Config, PythonSandboxEnv } from './config.ts'
+export type { AssetMount, Config, PythonSandboxEnv, SandboxLeaseKey, SandboxLeasePort, SandboxLeaseRecord } from './config.ts'
 export type { SandboxStatus } from './status.ts'
 export default K8sContainerRuntime
