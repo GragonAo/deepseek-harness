@@ -20,6 +20,7 @@ import { AgentHttp } from '@deepseek-ai/dsh-agent-http'
 import { TenantFsHttp } from '@deepseek-ai/dsh-tenant-fs-http'
 import { DockerContainerRuntime } from '@deepseek-ai/dsh-container-docker'
 import { K8sContainerRuntime } from '@deepseek-ai/dsh-container-k8s'
+import type { SandboxLeasePort } from '@deepseek-ai/dsh-container-k8s'
 import { ContainerSubprocessRuntime } from '@deepseek-ai/dsh-subprocess-container'
 import { ContainerFileSystem } from '@deepseek-ai/dsh-fs-container'
 import { PostgresSessionPersistence } from '@deepseek-ai/dsh-session-persistence-postgres'
@@ -314,8 +315,11 @@ function staticMounts(config: TenantAppConfig): readonly StaticMount[] {
         if (sandbox.backend === 'docker') return ctx.plugin(DockerContainerRuntime, dockerConfig(config))
         // 沙箱归属租约：复用会话存储那一个连接池。拿不到（例如换掉了持久化后端）就退回
         // 单副本语义——container-k8s 在 lease 缺省时不做任何协调动作。
-        const persistence = ctx.get('sessionPersistence')
-        const lease = persistence instanceof PostgresSessionPersistence ? persistence.sandboxLease : undefined
+        // 用鸭子类型而不是 instanceof：持久化插件是由 Loader 按插件名从它自己的模块实例挂载的，
+        // 与这里 import 的类不一定是同一份类身份，instanceof 会静默为 false —— 表现是租约从不注入、
+        // 沙箱归属退回单副本语义（真机上就是租约表一条都不写）。
+        const persistence = ctx.get('sessionPersistence') as { sandboxLease?: SandboxLeasePort } | undefined
+        const lease = persistence?.sandboxLease
         const ownerPod = process.env.HOSTNAME
         return ctx.plugin(K8sContainerRuntime, {
           ...k8sConfig(config),
