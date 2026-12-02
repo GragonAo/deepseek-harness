@@ -65,10 +65,13 @@ models:
       timeoutMs: 180000           # 网关通道首字节抖动大，别用 SDK 默认 10 秒
       streamIdleTimeoutMs: 180000
       models:
+        # ⚠ 两个 provider 的字段名不同：llm-pi-ai 用 input，llm-deepseek 用 inputModalities。
+        #   写错哪个都不会报错，只是模态退回默认 ['text']（读图时才会暴露）。
         - id: deepseek-v4.1-flash
           name: DeepSeek V4.1 Flash
           maxTokens: 32768
           contextWindow: 1000000
+          input: [text, image]
 
 web:
   # 联网搜索：key 与它的变量名放一起；留空 = 不带这一段，插件用自己的环境发现。
