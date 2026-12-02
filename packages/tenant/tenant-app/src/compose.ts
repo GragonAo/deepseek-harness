@@ -310,9 +310,19 @@ function staticMounts(config: TenantAppConfig): readonly StaticMount[] {
     { id: 'fs-container', mount: async ctx => ctx.plugin(ContainerFileSystem) },
     {
       id: 'container-runtime',
-      mount: async ctx => sandbox.backend === 'docker'
-        ? ctx.plugin(DockerContainerRuntime, dockerConfig(config))
-        : ctx.plugin(K8sContainerRuntime, k8sConfig(config)),
+      mount: async (ctx) => {
+        if (sandbox.backend === 'docker') return ctx.plugin(DockerContainerRuntime, dockerConfig(config))
+        // 沙箱归属租约：复用会话存储那一个连接池。拿不到（例如换掉了持久化后端）就退回
+        // 单副本语义——container-k8s 在 lease 缺省时不做任何协调动作。
+        const persistence = ctx.get('sessionPersistence')
+        const lease = persistence instanceof PostgresSessionPersistence ? persistence.sandboxLease : undefined
+        const ownerPod = process.env.HOSTNAME
+        return ctx.plugin(K8sContainerRuntime, {
+          ...k8sConfig(config),
+          ...(lease === undefined ? {} : { lease }),
+          ...(ownerPod === undefined || ownerPod === '' ? {} : { ownerPod }),
+        })
+      },
     },
   ]
 }

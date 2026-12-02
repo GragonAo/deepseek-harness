@@ -8,6 +8,9 @@
  * @module @deepseek-ai/dsh-session-persistence-postgres
  */
 
+import { SandboxLeaseClient } from './lease.ts'
+import { PostgresSchema } from './schema.ts'
+
 import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { Pool } from 'pg'
@@ -63,6 +66,7 @@ export class PostgresSessionPersistence extends SessionPersistence {
   })
 
   private readonly store: PostgresSessionStore
+  private readonly leaseClient: SandboxLeaseClient
   private readonly coordinator: PersistenceCoordinator<never>
 
   constructor(ctx: Context, public config: Config) {
@@ -71,9 +75,21 @@ export class PostgresSessionPersistence extends SessionPersistence {
       ?? DEFAULT_PREPARED_SESSION_CACHE_SIZE
     const writeBatchMaxDelayMs = config.writeBatchMaxDelayMs
       ?? DEFAULT_WRITE_BATCH_MAX_DELAY_MS
-    this.store = new PostgresSessionStore(
-      createPgExecutor(new Pool({ connectionString: config.connectionString })),
-    )
+    // 会话存储与沙箱租约共用同一个连接池：两者落在同一个库，各开一个池只是多一份资源。
+    const executor = createPgExecutor(new Pool({ connectionString: config.connectionString }))
+    this.store = new PostgresSessionStore(executor)
+    this.leaseClient = new SandboxLeaseClient(executor)
+    // 租约表是宿主多副本协调的前提；建表失败不该拖垮会话存储（单副本部署根本不用它），
+    // 但必须留痕——否则多副本时会以「所有副本都抢不到租约」的方式表现。
+    ctx.effect(() => {
+      void new PostgresSchema(executor).ensureLease().catch((error: unknown) => {
+        ctx.logger.warn(
+          'session-persistence-postgres: could not materialize %s: %s',
+          'sandbox_lease', error instanceof Error ? error.message : String(error),
+        )
+      })
+      return () => {}
+    }, 'session-persistence-postgres sandbox lease table')
     this.coordinator = new PersistenceCoordinator(ctx, this.store, {
       preparedSessionCacheSize,
       writeBatchMaxDelayMs,
@@ -84,6 +100,15 @@ export class PostgresSessionPersistence extends SessionPersistence {
       statsOf: (user: string) => this.store.statsOf(user),
       reindex: (tenant: string) => this.store.reindex(tenant),
     })
+  }
+
+  /**
+   * 沙箱租约客户端（与本次会话存储共用连接池）。
+   *
+   * 宿主把它交给 `container-k8s` 的 `lease` 配置；未注入时那边退回单副本语义。
+   */
+  get sandboxLease(): SandboxLeaseClient {
+    return this.leaseClient
   }
 
   /** PostgreSQL stores sessions in one database, not one artifact per session. */

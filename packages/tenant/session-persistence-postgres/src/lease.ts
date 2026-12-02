@@ -117,6 +117,17 @@ export class SandboxLeaseClient {
   }
 
   /**
+   * 列出某租户的全部租约。
+   *
+   * 这是 `container-k8s` 的 `SandboxLeasePort` 要求的入口；按主体收窄用 {@link listByTenant}。
+   * @param tenantId - 租户 ID。
+   * @returns 该租户的租约。
+   */
+  async listTenant(tenantId: string): Promise<SandboxLease[]> {
+    return await this.listByTenant(tenantId)
+  }
+
+  /**
    * 列出某租户（可再按主体收窄）的全部租约，供 reconcile 与 k8s Pod 列表对账。
    * @param tenantId - 租户 ID。
    * @param userId - 可选主体 ID。
