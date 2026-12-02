@@ -167,6 +167,13 @@ secrets:
     # 这些值每个环境都不同，由站点 values 提供，不进仓库；未启用的能力可给空串。
     existingSecret: dsh-tenant-secret
     create: false
+    # 凭据怎么进容器：
+    #   secret（默认）—— 渲染 Secret，再 envFrom 注入；
+    #   env          —— **不建 Secret**，把 secrets.tenant.data / secrets.llm.data 的值直接写成
+    #                   Deployment 的 env。两者可见性相同（Secret 只是 base64，kubectl 一样读得到），
+    #                   env 少一个对象、少一处维护点，改 key 只动一份 values。
+    # env 模式下 create 无意义（不渲染任何凭据 Secret）；tenantConfig 那份仍按自己的开关走。
+    mode: secret
     data: {}
   tenantConfig:
     # 租户配置正文（tenant.config.yaml）挂在同名对象里。正文来自 files/tenant-config.yaml，

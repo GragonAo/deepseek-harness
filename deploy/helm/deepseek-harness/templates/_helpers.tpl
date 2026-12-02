@@ -118,7 +118,7 @@ secrets.tenant.data（chart 渲染成 Secret 后 envFrom 进容器）。名字�
 写错或 Secret 里缺键时运行期才报 "no credential for provider route"——太晚，这里在渲染期点名。
 secrets.tenant.create=false 时 Secret 由部署机维护，chart 看不到内容，跳过这项检查。
 */}}
-{{- if .Values.secrets.tenant.create -}}
+{{- if or .Values.secrets.tenant.create (eq (.Values.secrets.tenant.mode | default "secret") "env") -}}
 {{- $data := (.Values.secrets.tenant.data | default dict) -}}
 {{- with .Values.tenantConfig.model.provider -}}
 {{- $env := include "dsh.apiKeyEnvName" (dict "provider" . "explicit" $.Values.tenantConfig.model.apiKeyEnv) -}}

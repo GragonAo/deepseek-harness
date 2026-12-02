@@ -341,6 +341,14 @@
               "additionalProperties": {
                 "type": "string"
               }
+            },
+            "mode": {
+              "type": "string",
+              "enum": [
+                "secret",
+                "env"
+              ],
+              "description": "凭据注入方式：secret=渲染 Secret 后 envFrom；env=不建 Secret，值直接写成容器 env"
             }
           }
         },

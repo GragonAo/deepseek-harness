@@ -34,6 +34,12 @@ secrets:
     key: DEEPSEEK_API_KEY
     create: false
   tenant:
+    # 凭据注入方式：
+    #   secret（默认）—— 渲染 Secret 后 envFrom 注入；
+    #   env          —— 不建 Secret，下面 data 里的值直接写成容器环境变量。
+    # 两者可见性相同（Secret 只是 base64，`kubectl get secret -o json` 一样能读），
+    # 想少一个对象、key 只在一个 values 里维护，就用 env。
+    mode: env
     create: true
     data:
       DEEPSEEK_API_KEY: ""          # TODO 新环境填真实值（本文件是示例，不含真值）
