@@ -19,10 +19,12 @@ RBAC {{ .Values.serviceAccount.name }}（沙箱 Pod 的 create/delete + pods/exe
      -f values/harness.yaml -f values/secrets-harness.yaml
    渲染期就拒绝空值：values 里写 validation.failOnMissing: true
 {{- end }}
-{{- if and (eq .Values.config.tenantConfig.volumeKind "configMap") .Values.secrets.tenantConfig.create }}
+{{- if .Values.secrets.tenantConfig.create }}
 
-⚠ volumeKind=configMap 但本 chart 建的是同名 Secret → 集群里没有那个 ConfigMap 时 Pod 卡 ContainerCreating。
-  新环境请设 config.tenantConfig.volumeKind: secret。
+租户配置卷：本 chart 按 config.tenantConfig.volumeKind={{ .Values.config.tenantConfig.volumeKind | default "secret" }} 渲染
+{{ .Values.secrets.tenantConfig.existingSecret }}（kind 与挂载方式一致），正文来自 values + files/tenant-config.yaml。
+凭据注入方式 secrets.tenant.mode={{ .Values.secrets.tenant.mode | default "secret" }}：env 表示不建任何凭据 Secret，
+值直接取站点 values。
 {{- end }}
 
 装完核对：
