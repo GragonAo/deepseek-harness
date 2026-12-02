@@ -270,18 +270,22 @@ tenantConfig:
   auth:
     oidcSecret: placeholder-overridden-by-env
 
+  # ---- 主模型通道：站点取值，chart 里**不放真值** -------------------------------
+  # provider / baseUrl / apiKeyEnv / id / name 一律由站点 values 填，示例见
+  # deploy/values/deepseek-harness.example.yaml 的 tenantConfig.model 段。
+  # 留空时整套 llm 配置不渲染（validation.failOnMissing=true 则渲染期直接失败），
+  # 避免"chart 默认值悄悄变成某个站点的生产网关"。
   model:
-    provider: newapi
-    providerDisplayName: newapi
-    baseUrl: https://coding.300188.cn/v1
-    # 这个 provider 从哪个环境变量取 key。留空 = 不带 apiKeyEnv（由 pi-ai 自己的环境发现兜底）；
-    # 站点换网关改这里，别去手改渲染出来的 Secret —— 那份会在下次 helm upgrade 时被覆盖回去。
-    apiKeyEnv: NEWAPI_API_KEY
-    id: deepseek-v4.1-flash
-    name: DeepSeek V4.1 Flash
-    maxTokens: 32768
-    contextWindow: 1000000
-    # 这条共享通道实测首字节 1.5-4.2 秒、抖动时 >10 秒；SDK 默认 10 秒会误判为超时。
+    provider: ''
+    providerDisplayName: ''
+    baseUrl: ''
+    # 这个 provider 从哪个环境变量取 key；留空 = 不带 apiKeyEnv（交给 pi-ai 环境发现兜底）
+    apiKeyEnv: ''
+    id: ''
+    name: ''
+    maxTokens: 0
+    contextWindow: 0
+    # 网关类通道实测首字节 1.5-4.2 秒、抖动时 >10 秒；SDK 默认 10 秒会误判为超时。
     timeoutMs: 180000
     streamIdleTimeoutMs: 180000
 
@@ -297,8 +301,8 @@ tenantConfig:
     models: []
 
   web:
-    # 联网搜索用哪个环境变量里的 key。本站点走 newapi 通道，所以是 NEWAPI_API_KEY。
-    searchApiKeyEnv: NEWAPI_API_KEY
+    # 联网搜索从哪个环境变量取 key（站点取值）。留空 = 不带这一段，插件用自己的环境发现。
+    searchApiKeyEnv: ''
 
   tools:
     # native 只给原生 schema；both 再加 run_code 与 SDK 声明；code 只留 run_code。

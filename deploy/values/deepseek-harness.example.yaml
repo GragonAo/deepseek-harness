@@ -63,3 +63,37 @@ skillIngest:
   create: true
   data:
     token: ""          # TODO 新环境填真实值（本文件是示例，不含真值）
+
+# -----------------------------------------------------------------------------
+# 模型通道（站点必填；chart 的 values.yaml 里这些键全是空，不放任何站点网关地址）
+#
+# 留空会渲染出「没有任何 llm 配置」的租户配置；validation.failOnMissing=true 时渲染期直接失败，
+# 所以新环境必须在这里填全 provider / baseUrl / id / name。
+# 需要多通道（网关 + 官方）时再加 extraProviders / llmDeepseek，不要手改渲染出来的 Secret
+#（手改的那份会在下次 helm upgrade 被覆盖回去）。
+# -----------------------------------------------------------------------------
+tenantConfig:
+  model:
+    provider: newapi                      # provider 名，会写进 tenants 的 model.provider
+    providerDisplayName: newapi           # 前端模型列表里显示的名字
+    baseUrl: https://coding.300188.cn/v1  # 该 provider 的接口地址
+    apiKeyEnv: NEWAPI_API_KEY             # 从哪个环境变量取 key（secrets.tenant.data 里的键名）
+    id: deepseek-v4.1-flash               # 默认模型 id，要与租户配置里的 model.model 一致
+    name: DeepSeek V4.1 Flash
+    maxTokens: 32768
+    contextWindow: 1000000
+    timeoutMs: 180000                     # 网关类通道首字节抖动大，别用 SDK 默认 10 秒
+    streamIdleTimeoutMs: 180000
+  web:
+    searchApiKeyEnv: NEWAPI_API_KEY       # 联网搜索用哪个 key；留空则交给插件环境发现
+  # 额外通道（可选）：键即 provider 名，字段同 model
+  # extraProviders:
+  #   deepseek-official:
+  #     baseUrl: https://api.deepseek.com
+  #     apiKeyEnv: DEEPSEEK_API_KEY
+  extraProviders: {}
+  # 官方 deepseek provider（provider id = deepseek-official），凭 DEEPSEEK_API_KEY；
+  # 与上面的网关通道并存时打开。models 会替换插件自带目录，给了就要写全。
+  llmDeepseek:
+    enabled: false
+    models: []

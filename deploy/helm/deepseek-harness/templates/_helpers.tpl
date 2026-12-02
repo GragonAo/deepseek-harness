@@ -101,6 +101,17 @@ configMap:
 {{- if not .Values.config.cephRgwEndpoint -}}
 {{- $missing = append $missing "config.cephRgwEndpoint（对象存储端点；留空则上传与下载链接都不可用）" -}}
 {{- end -}}
+{{- /* 主模型通道是站点事实（网关地址、模型 id 每套环境不同），chart 里没有默认值。 */}}
+{{- if not .Values.tenantConfig.model.provider -}}
+{{- $missing = append $missing "tenantConfig.model.provider（主模型通道的 provider 名）" -}}
+{{- else -}}
+{{- if not .Values.tenantConfig.model.baseUrl -}}
+{{- $missing = append $missing "tenantConfig.model.baseUrl（该 provider 的接口地址）" -}}
+{{- end -}}
+{{- if not .Values.tenantConfig.model.id -}}
+{{- $missing = append $missing "tenantConfig.model.id（默认模型 id，须与租户配置里的 model.model 一致）" -}}
+{{- end -}}
+{{- end -}}
 {{- if .Values.validation.failOnMissing -}}
 {{- if $missing -}}
 {{- fail (printf "以下必填项为空，拒绝渲染：%s" (join "、" $missing)) -}}

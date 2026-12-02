@@ -30,14 +30,22 @@ permissions:
   mode: workspace-write
   approval: ask
 
+{{- /* 主模型通道是站点取值：provider 为空表示站点没填，渲染期由 validation.failOnMissing 点名。 */}}
+{{- $model := .Values.tenantConfig.model }}
+{{- if $model.provider }}
 model:
   # 与下面 plugins.llm-pi-ai 里启用的 provider / model 对应；不匹配时下发 prompt 会以
   # model-unavailable 拒绝。
-  provider: {{ .Values.tenantConfig.model.provider }}
-  model: {{ .Values.tenantConfig.model.id }}
+  provider: {{ $model.provider }}
+  model: {{ $model.id }}
+{{- end }}
 
+{{- with .Values.tenantConfig.web }}
+{{- if .searchApiKeyEnv }}
 web:
-  searchApiKeyEnv: {{ .Values.tenantConfig.web.searchApiKeyEnv }}
+  searchApiKeyEnv: {{ .searchApiKeyEnv }}
+{{- end }}
+{{- end }}
 
 surfaces:
   # 控制台页面要前端产物，租户镜像不构建它；接口面看 /openapi.json 与 /swagger。
@@ -205,13 +213,14 @@ plugins:
     enabled: true
     config:
       providers:
+        {{- if .Values.tenantConfig.model.provider }}
         {{ .Values.tenantConfig.model.provider }}:
           api: {{ .Values.tenantConfig.model.api | default "openai-completions" }}
           baseURL: {{ .Values.tenantConfig.model.baseUrl }}
           {{- with .Values.tenantConfig.model.apiKeyEnv }}
           apiKeyEnv: {{ . }}
           {{- end }}
-          # 这条共享通道实测首字节 1.5-4.2 秒、抖动时 >10 秒；SDK 默认 10 秒会误判为超时
+          # 网关类通道实测首字节 1.5-4.2 秒、抖动时 >10 秒；SDK 默认 10 秒会误判为超时
           timeoutMs: {{ .Values.tenantConfig.model.timeoutMs }}
           streamIdleTimeoutMs: {{ .Values.tenantConfig.model.streamIdleTimeoutMs }}
           displayName: {{ .Values.tenantConfig.model.providerDisplayName }}
@@ -220,6 +229,7 @@ plugins:
               name: {{ .Values.tenantConfig.model.name }}
               maxTokens: {{ .Values.tenantConfig.model.maxTokens | int }}
               contextWindow: {{ .Values.tenantConfig.model.contextWindow | int }}
+        {{- end }}
         {{- /*
         站点额外要挂的 provider（除上面那个之外的），键即 provider 名。
         运维层只要在 values 里加一段，就能多挂一个通道（例如官方的 deepseek-official），

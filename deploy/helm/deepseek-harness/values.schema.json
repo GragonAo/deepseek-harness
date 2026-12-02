@@ -579,32 +579,27 @@
           "properties": {
             "provider": {
               "type": "string",
-              "minLength": 1,
               "description": "同时是 providers 映射的键名与 model.provider"
             },
             "providerDisplayName": {
-              "type": "string",
-              "minLength": 1
+              "type": "string"
             },
             "baseUrl": {
-              "type": "string",
-              "minLength": 1
+              "type": "string"
             },
             "id": {
-              "type": "string",
-              "minLength": 1
+              "type": "string"
             },
             "name": {
-              "type": "string",
-              "minLength": 1
+              "type": "string"
             },
             "maxTokens": {
               "type": "integer",
-              "minimum": 1
+              "minimum": 0
             },
             "contextWindow": {
               "type": "integer",
-              "minimum": 1
+              "minimum": 0
             },
             "timeoutMs": {
               "type": "integer",
@@ -630,7 +625,6 @@
           "properties": {
             "searchApiKeyEnv": {
               "type": "string",
-              "minLength": 1,
               "description": "联网搜索取哪个环境变量里的 key"
             }
           }
