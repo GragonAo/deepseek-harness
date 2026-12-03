@@ -13,6 +13,7 @@ import {
   TENANT_RECORD_STORE,
   TENANT_SCHEMA_LIFECYCLE,
 } from '@deepseek-ai/dsh-tenant-admin'
+import { TENANT_RECORD_LOOKUP } from '@deepseek-ai/dsh-tenant'
 import { PostgresTenantRecordStore } from './record-store.ts'
 import { PostgresTenantSchemaLifecycle } from './schema-lifecycle.ts'
 import { createPgExecutor } from './executor.ts'
@@ -68,7 +69,11 @@ async function ensureTenantRecordTable(executor: SqlExecutor): Promise<void> {
  */
 export function apply(ctx: Context, config: Config) {
   const executor = createPgExecutor(new Pool({ connectionString: config.connectionString }))
-  ctx.provide(TENANT_RECORD_STORE, new PostgresTenantRecordStore(executor))
+  // 同一个实例登记两次：管理面按 TENANT_RECORD_STORE 读写，
+  // 鉴权解析按 TENANT_RECORD_LOOKUP 每次回源读（跨副本唯一正确的判据）。
+  const recordStore = new PostgresTenantRecordStore(executor)
+  ctx.provide(TENANT_RECORD_STORE, recordStore)
+  ctx.provide(TENANT_RECORD_LOOKUP, recordStore)
   ctx.provide(TENANT_SCHEMA_LIFECYCLE, new PostgresTenantSchemaLifecycle(executor))
   ctx.effect(() => {
     // Table init is self-healing on the next boot's first write if it fails

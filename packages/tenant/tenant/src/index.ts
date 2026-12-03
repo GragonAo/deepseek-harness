@@ -46,6 +46,25 @@ export interface Config {
  * 记录由部署装配登记——cordis.yml 的 {@link Config.tenants}，或直接调用 {@link register}——
  * 认证随后经 {@link resolve} 解析已认证 id，未登记与已停用的租户都失败关闭。
  */
+/**
+ * 租户记录的持久层查询端口（服务名）。
+ *
+ * 由 `tenant-admin-postgres` 提供。注册表用它把「这个租户存在吗、这个主体是成员吗」变成
+ * **每次请求回源读库**：进程内 Map 只是管理面在同一个进程里写入后的视图，不能当作跨副本的判据
+ * （多副本下 A 建的租户 B 看不到，业务请求会以 403 NOT_A_MEMBER 被拒）。
+ */
+export const TENANT_RECORD_LOOKUP = 'tenantRecordLookup'
+
+/** 读一条租户记录。 */
+export interface TenantRecordLookup {
+  /**
+   * 按 id 读租户。
+   * @param id - 租户 id。
+   * @returns 租户记录；不存在时 `undefined`。
+   */
+  get(id: TenantId): Promise<Tenant | undefined>
+}
+
 export class TenantRegistry extends Service {
   static Config: z<Config> = z.object({
     tenants: z.array(z.object({
@@ -178,6 +197,46 @@ export class TenantRegistry extends Service {
    */
   resolveMember(id: TenantId, subject: UserId): Tenant {
     const tenant = this.resolve(id)
+    if (!isTenantMember(tenant, subject)) {
+      throw new TenantError('NOT_A_MEMBER', `subject '${subject}' is not a member of tenant '${id}'`)
+    }
+    return tenant
+  }
+
+
+  /**
+   * 解析已认证 id 并校验成员身份，**每次都回源读持久层**。
+   *
+   * 与 {@link resolveMember} 的区别只有一处：判据来自库而不是进程内 Map。多副本下这是唯一
+   * 正确的选择——租户可能在别的副本上刚被建出来，本地 Map 没有它。
+   *
+   * 没有注册持久层端口时（单进程开发形态）退回本地 Map。
+   * @param id - 已认证的租户 id。
+   * @param subject - 已认证主体。
+   * @returns 该租户记录。
+   * @throws `TenantError`：`TENANT_UNKNOWN` / `TENANT_DISABLED` / `NOT_A_MEMBER`，
+   *   或持久层不可用时的 `TENANT_UNAVAILABLE`。
+   */
+  async resolveMemberFromStore(id: TenantId, subject: UserId): Promise<Tenant> {
+    const lookup = this.ctx.get(TENANT_RECORD_LOOKUP) as TenantRecordLookup | undefined
+    let tenant: Tenant | undefined
+    if (lookup === undefined) {
+      tenant = this.records.get(id)
+    } else {
+      try {
+        tenant = await lookup.get(id)
+      } catch (error: unknown) {
+        // 库读不出来绝不能表现为 403：那会把运维故障说成「你不是成员」，正是排查时最误导的一种回答。
+        throw new TenantError('TENANT_UNAVAILABLE',
+          `tenant '${id}' could not be read from the record store: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+    if (tenant === undefined) {
+      throw new TenantError('TENANT_UNKNOWN', `tenant '${id}' is not registered`)
+    }
+    if (tenant.enabled === false) {
+      throw new TenantError('TENANT_DISABLED', `tenant '${id}' is disabled`)
+    }
     if (!isTenantMember(tenant, subject)) {
       throw new TenantError('NOT_A_MEMBER', `subject '${subject}' is not a member of tenant '${id}'`)
     }

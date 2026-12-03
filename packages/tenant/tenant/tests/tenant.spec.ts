@@ -17,6 +17,7 @@ import TenantRegistry, {
   userPartitionName,
 } from '../src/index.ts'
 import type { Tenant } from '../src/index.ts'
+import { TENANT_RECORD_LOOKUP } from '../src/index.ts'
 
 function tenant(id: string, overrides: Partial<Tenant> = {}): Tenant {
   return {
@@ -212,6 +213,65 @@ describe('TenantRegistry', () => {
     ctx.tenants.register(tenant('acme', { members: ['alice'] }))
     expect(ctx.tenants.resolveMember(TenantId('acme'), UserId('alice')).id).toBe(TenantId('acme'))
     expect(() => ctx.tenants.resolveMember(TenantId('acme'), UserId('eve'))).toThrowMatchingObject({ code: 'NOT_A_MEMBER' })
+  })
+
+  describe('resolveMemberFromStore（跨副本：每次回源读库）', () => {
+    /** 一个只回答单条记录的持久层替身。 */
+    function lookupReturning(record: unknown, fail?: Error) {
+      return {
+        get: async () => {
+          if (fail !== undefined) throw fail
+          return record
+        },
+      } as never
+    }
+
+    it('读库拿到租户后按成员判定，与本地 Map 无关', async () => {
+      const ctx = new Context()
+      await ctx.plugin(TenantRegistry)
+      ctx.provide(TENANT_RECORD_LOOKUP, lookupReturning({
+        id: 'acme', name: 'acme', dataRoot: '/d/acme', workspaceRoot: '/w/acme', members: ['user-1'],
+      }))
+      // 本地注册表里刻意什么也没有：判据只能来自持久层。
+      expect(await ctx.tenants.resolveMemberFromStore(TenantId('acme'), UserId('user-1')))
+        .toMatchObject({ id: 'acme' })
+    })
+
+    it('成员不在名单里时抛 NOT_A_MEMBER', async () => {
+      const ctx = new Context()
+      await ctx.plugin(TenantRegistry)
+      ctx.provide(TENANT_RECORD_LOOKUP, lookupReturning({
+        id: 'acme', name: 'acme', dataRoot: '/d/acme', workspaceRoot: '/w/acme', members: ['someone-else'],
+      }))
+      await expect(ctx.tenants.resolveMemberFromStore(TenantId('acme'), UserId('user-1')))
+        .rejects.toMatchObject({ code: 'NOT_A_MEMBER' })
+    })
+
+    it('记录不存在时抛 TENANT_UNKNOWN', async () => {
+      const ctx = new Context()
+      await ctx.plugin(TenantRegistry)
+      ctx.provide(TENANT_RECORD_LOOKUP, lookupReturning(undefined))
+      await expect(ctx.tenants.resolveMemberFromStore(TenantId('ghost'), UserId('user-1')))
+        .rejects.toMatchObject({ code: 'TENANT_UNKNOWN' })
+    })
+
+    it('持久层读不出来时抛 TENANT_UNAVAILABLE（不能伪装成「你不是成员」）', async () => {
+      const ctx = new Context()
+      await ctx.plugin(TenantRegistry)
+      ctx.provide(TENANT_RECORD_LOOKUP, lookupReturning(undefined, new Error('pg down')))
+      await expect(ctx.tenants.resolveMemberFromStore(TenantId('acme'), UserId('user-1')))
+        .rejects.toMatchObject({ code: 'TENANT_UNAVAILABLE' })
+    })
+
+    it('没有注册持久层端口时退回本地 Map（单进程形态）', async () => {
+      const ctx = new Context()
+      await ctx.plugin(TenantRegistry)
+      ctx.tenants.register({
+        id: TenantId('local'), name: 'local', dataRoot: '/d/local', workspaceRoot: '/w/local', members: ['user-1'],
+      })
+      expect(await ctx.tenants.resolveMemberFromStore(TenantId('local'), UserId('user-1')))
+        .toMatchObject({ id: 'local' })
+    })
   })
 
   it('treats a memberless tenant as open through resolveMember', async () => {

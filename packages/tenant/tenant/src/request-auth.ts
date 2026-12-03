@@ -41,8 +41,15 @@ export interface CallerEntryDeps {
    * 认证 `authorization` 头的取值。抛错原样透出，由调用方映射成自己的失败应答。
    */
   readonly authenticate: (authorization: string) => Promise<AuthenticatedCaller>
-  /** 租户注册表；成员不符时由它抛出 `NOT_A_MEMBER`。 */
-  readonly tenants: { resolveMember(id: TenantId, subject: UserId): Tenant }
+  /**
+   * 租户解析：成员不符时由它抛出 `NOT_A_MEMBER`。
+   *
+   * 允许返回 Promise：跨副本部署下解析要回源读库（见 `TENANT_RECORD_LOOKUP`），
+   * 单进程实现可以同步返回。
+   */
+  readonly tenants: {
+    resolveMember(id: TenantId, subject: UserId): Tenant | Promise<Tenant>
+  }
 }
 
 /**
@@ -65,7 +72,7 @@ export async function enterTenantCaller(
   const tenantId = principal.tenantId
   if (tenantId === undefined) return undefined
   const subject = brandUserId(principal.subject)
-  const tenant = deps.tenants.resolveMember(tenantId, subject)
+  const tenant = await deps.tenants.resolveMember(tenantId, subject)
   trace.tenant = String(tenant.id)
   trace.user = subject
   return { tenant, subject, scopes: principal.scopes }

@@ -44,6 +44,20 @@ export class PostgresTenantRecordStore implements TenantRecordStore {
     return rows.map(rowToTenant)
   }
 
+  /**
+   * 按 id 读一条租户记录（每次鉴权解析都走这里，靠主键查询）。
+   * @param id - 租户 id。
+   * @returns 租户记录；不存在时 undefined。
+   */
+  async get(id: TenantId): Promise<Tenant | undefined> {
+    const rows = await this.executor.query(
+      `SELECT id, name, data_root, workspace_root, tools_root, enabled, network, members FROM ${this.table} WHERE id = $1`,
+      [String(id)],
+    )
+    const row = rows[0]
+    return row === undefined ? undefined : rowToTenant(row)
+  }
+
   async upsert(tenant: Tenant): Promise<void> {
     await this.executor.query(
       `INSERT INTO ${this.table} (id, name, data_root, workspace_root, tools_root, enabled, network, members, updated_at)

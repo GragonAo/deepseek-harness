@@ -91,4 +91,6 @@ export type TenantErrorCode =
   | 'TENANT_UNKNOWN'
   | 'TENANT_DISABLED'
   | 'NOT_A_MEMBER'
+  /** 持久层读不出来（库不可达/超时）：这是可用性问题，不是身份问题。 */
+  | 'TENANT_UNAVAILABLE'
   | 'MISSING_SCOPE'

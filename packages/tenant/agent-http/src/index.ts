@@ -193,7 +193,12 @@ export class AgentHttp extends Service {
       // The business surface serves one tenant's sessions: a platform credential
       // proves no tenant, so it is refused here and served by /admin instead.
       const caller = await enterTenantCaller(
-        { authenticate: authorization => this.ctx.tenantAuth.authenticate(authorization), tenants: this.ctx.tenants },
+        {
+          authenticate: authorization => this.ctx.tenantAuth.authenticate(authorization),
+          // 每次都回源读租户记录：进程内 Map 只是管理面同进程写入后的视图，
+          // 多副本下别的副本建的租户在本地 Map 里不存在（表现为 403 NOT_A_MEMBER）。
+          tenants: { resolveMember: (id, subject) => this.ctx.tenants.resolveMemberFromStore(id, subject) },
+        },
         request,
         trace,
       )
@@ -211,7 +216,10 @@ export class AgentHttp extends Service {
       }
       if (error instanceof TenantError) {
         trace.code = error.code
-        return jsonError(403, error.code, error.message)
+        // 持久层读不出来是可用性问题，不是身份问题：403 会把运维故障说成「你不是成员」，
+        // 排查时最误导人。503 才能让调用方按「稍后重试」处理。
+        const status = error.code === 'TENANT_UNAVAILABLE' ? 503 : 403
+        return jsonError(status, error.code, error.message)
       }
       const message = error instanceof Error ? error.message : String(error)
       trace.code = 'INTERNAL'
