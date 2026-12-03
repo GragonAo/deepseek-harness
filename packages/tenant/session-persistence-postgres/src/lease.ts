@@ -17,6 +17,16 @@ import type { SqlExecutor } from './executor.ts'
 /** 租约表名（与 `session_index` 同库，落在连接自己的 schema 里）。 */
 export const LEASE_TABLE = 'sandbox_lease'
 
+/**
+ * 会话活性租约表：一行一个「正在被某个副本写入」的会话。
+ *
+ * 与沙箱租约同一套 CAS 语义，但保护的是别的东西——会话事件的主键 `(id, seq)`。
+ * 冷加载会为一个会话补 `session/end-seed` 种子事件（seq 取自存储长度），如果另一个副本
+ * 正在实时追加同一段 seq，写入就会撞主键（`duplicate key value violates unique constraint`），
+ * 于是那一轮 agent 直接抛错结束。刷新页面正好会触发这种「另一个副本冷加载」。
+ */
+export const SESSION_LEASE_TABLE = 'session_lease'
+
 /** 默认租约时长（秒）：宿主消失后最多这么久由别的副本接管。 */
 export const DEFAULT_LEASE_TTL_SECONDS = 30
 
@@ -166,5 +176,91 @@ export class SandboxLeaseClient {
       generation: Number(row.generation),
       expiresAt: new Date(String(row.expires_at)).toISOString(),
     }))
+  }
+}
+
+/** 会话活性租约：谁正在写这个会话。 */
+export class SessionLeaseClient {
+  /**
+   * @param executor - 执行 SQL 的接缝（生产是 `pg.Pool` 适配器）。
+   * @param ttlSeconds - 租约时长，默认 {@link DEFAULT_LEASE_TTL_SECONDS}。
+   */
+  constructor(
+    private readonly executor: SqlExecutor,
+    private readonly ttlSeconds: number = DEFAULT_LEASE_TTL_SECONDS,
+  ) {}
+
+  /**
+   * 抢一个会话的写入权：只有不存在或已过期才能抢到。
+   * @param sessionId - 会话 ID。
+   * @param ownerPod - 本副本的宿主 Pod 名。
+   * @returns 抢到时的代数；被别人持有且未过期时为 undefined（调用方必须放弃写入）。
+   */
+  async claim(sessionId: string, ownerPod: string): Promise<{ generation: number } | undefined> {
+    const rows = await this.executor.query(
+      `INSERT INTO ${SESSION_LEASE_TABLE} (session_id, owner_pod, generation, granted_at, renewed_at, expires_at)
+       VALUES ($1, $2, 1, now(), now(), now() + make_interval(secs => $3))
+       ON CONFLICT (session_id) DO UPDATE
+         SET owner_pod = EXCLUDED.owner_pod,
+             generation = ${SESSION_LEASE_TABLE}.generation + 1,
+             granted_at = now(),
+             renewed_at = now(),
+             expires_at = now() + make_interval(secs => $3)
+         WHERE ${SESSION_LEASE_TABLE}.expires_at < now()
+       RETURNING generation`,
+      [sessionId, ownerPod, this.ttlSeconds],
+    )
+    const row = rows[0]
+    return row === undefined ? undefined : { generation: Number(row.generation) }
+  }
+
+  /**
+   * 续约：持有者与代数都要对得上，且尚未过期。
+   * @param sessionId - 会话 ID。
+   * @param ownerPod - 自认为的持有者。
+   * @param generation - 自认为的代数。
+   * @returns false 表示写入权已丢，调用方应停止写入。
+   */
+  async renew(sessionId: string, ownerPod: string, generation: number): Promise<boolean> {
+    const rows = await this.executor.query(
+      `UPDATE ${SESSION_LEASE_TABLE}
+          SET renewed_at = now(), expires_at = now() + make_interval(secs => $4)
+        WHERE session_id = $1 AND owner_pod = $2 AND generation = $3 AND expires_at > now()
+        RETURNING generation`,
+      [sessionId, ownerPod, generation, this.ttlSeconds],
+    )
+    return rows.length > 0
+  }
+
+  /**
+   * 释放自己那一代租约。
+   * @param sessionId - 会话 ID。
+   * @param ownerPod - 自认为的持有者。
+   * @param generation - 自认为的代数。
+   * @returns 是否真的删掉了一行。
+   */
+  async release(sessionId: string, ownerPod: string, generation: number): Promise<boolean> {
+    const rows = await this.executor.query(
+      `DELETE FROM ${SESSION_LEASE_TABLE}
+        WHERE session_id = $1 AND owner_pod = $2 AND generation = $3
+        RETURNING session_id`,
+      [sessionId, ownerPod, generation],
+    )
+    return rows.length > 0
+  }
+
+  /**
+   * 读某会话当前是否有未过期的持有者。
+   * @param sessionId - 会话 ID。
+   * @returns 持有者与代数；无活租约时为 undefined。
+   */
+  async peek(sessionId: string): Promise<{ ownerPod: string; generation: number } | undefined> {
+    const rows = await this.executor.query(
+      `SELECT owner_pod, generation FROM ${SESSION_LEASE_TABLE}
+        WHERE session_id = $1 AND expires_at > now()`,
+      [sessionId],
+    )
+    const row = rows[0]
+    return row === undefined ? undefined : { ownerPod: String(row.owner_pod), generation: Number(row.generation) }
   }
 }

@@ -7,7 +7,7 @@
  */
 
 import type { SqlExecutor } from './executor.ts'
-import { LEASE_TABLE } from './lease.ts'
+import { LEASE_TABLE, SESSION_LEASE_TABLE } from './lease.ts'
 
 /**
  * 对话索引表，一行一个会话。
@@ -20,6 +20,7 @@ export const INDEX_TABLE = 'session_index'
 /** 每租户分区与共享索引表的幂等物化。 */
 export class PostgresSchema {
   private ensuredIndex: Promise<void> | undefined
+  private ensuredSessionLease: Promise<void> | undefined
   private ensuredLease: Promise<void> | undefined
   private readonly ensuredSchemas = new Map<string, Promise<void>>()
 
@@ -69,6 +70,32 @@ export class PostgresSchema {
     this.ensuredLease = pending
     pending.catch(() => { this.ensuredLease = undefined })
     return pending
+  }
+
+  /**
+   * 确保会话活性租约表存在（与沙箱租约同样幂等）。
+   * @returns 物化完成的 promise。
+   */
+  ensureSessionLease(): Promise<void> {
+    const existing = this.ensuredSessionLease
+    if (existing !== undefined) return existing
+    const pending = this.materializeSessionLease()
+    this.ensuredSessionLease = pending
+    pending.catch(() => { this.ensuredSessionLease = undefined })
+    return pending
+  }
+
+  /** 建出会话活性租约表。 */
+  private async materializeSessionLease(): Promise<void> {
+    await this.executor.query(`CREATE TABLE IF NOT EXISTS ${SESSION_LEASE_TABLE} (
+      session_id text PRIMARY KEY,
+      owner_pod text NOT NULL,
+      generation bigint NOT NULL DEFAULT 1,
+      granted_at timestamptz NOT NULL DEFAULT now(),
+      renewed_at timestamptz NOT NULL DEFAULT now(),
+      expires_at timestamptz NOT NULL
+    )`)
+    await this.executor.query(`CREATE INDEX IF NOT EXISTS ${SESSION_LEASE_TABLE}_expiry ON ${SESSION_LEASE_TABLE} (expires_at)`)
   }
 
   /**
