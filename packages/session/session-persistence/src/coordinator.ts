@@ -81,8 +81,49 @@ export function sessionFormatVersionRefusal(id: string, version: number): string
 }
 
 /** Coordinator policy supplied by a concrete persistence backend. */
+/** 默认的租约续约节流：10 秒（每活会话最多这么频繁地写一行）。 */
+const DEFAULT_LIVE_LEASE_RENEW_MS = 10_000
+
 /** 默认的「孤儿轮次」安静窗口：90 秒。 */
 const DEFAULT_INTERRUPTED_FRESHNESS_MS = 90_000
+
+/**
+ * 会话活性租约端口：把「谁正在写这个会话」变成库里一行带过期的记录。
+ *
+ * 没有它时协调器只认识**本进程**的活会话；跨副本时就可能出现两个副本同时往同一段
+ * seq 里写，撞 `session_event` 主键，把正在跑的那一轮 agent 直接打成 error。
+ */
+export interface LiveSessionLeasePort {
+  /**
+   * 抢写入权：只有不存在或已过期才能抢到。
+   * @param sessionId - 会话 ID。
+   * @param ownerPod - 本副本的宿主 Pod 名。
+   * @returns 抢到时的代数；被别人持有且未过期时 undefined。
+   */
+  claim(sessionId: string, ownerPod: string): Promise<{ generation: number } | undefined>
+  /**
+   * 续约。
+   * @param sessionId - 会话 ID。
+   * @param ownerPod - 自认为的持有者。
+   * @param generation - 自认为的代数。
+   * @returns false 表示写入权已丢。
+   */
+  renew(sessionId: string, ownerPod: string, generation: number): Promise<boolean>
+  /**
+   * 释放自己那一代。
+   * @param sessionId - 会话 ID。
+   * @param ownerPod - 自认为的持有者。
+   * @param generation - 自认为的代数。
+   * @returns 是否真的删掉了一行。
+   */
+  release(sessionId: string, ownerPod: string, generation: number): Promise<boolean>
+  /**
+   * 看当前有没有活持有者。
+   * @param sessionId - 会话 ID。
+   * @returns 持有者与代数；无活租约时 undefined。
+   */
+  peek(sessionId: string): Promise<{ ownerPod: string; generation: number } | undefined>
+}
 
 export interface PersistenceCoordinatorOptions {
   /** Maximum completed unpublished preparations retained for reuse. */
@@ -98,6 +139,16 @@ export interface PersistenceCoordinatorOptions {
    * 间隔远小于 90 秒，崩溃残骸也不会长期占着。
    */
   readonly interruptedFreshnessMs?: number
+  /**
+   * 会话活性租约端口。注入后：会话转为本副本 live 时先抢租约；别的副本持有活租约时，
+   * 本副本**拒绝认领**（不写种子、不改日志），从而不会撞正在写的那个副本的 seq。
+   * 不注入时行为与今天一致（单副本部署）。
+   */
+  readonly liveLease?: LiveSessionLeasePort
+  /** 本副本的宿主 Pod 名，作为租约持有者标识。 */
+  readonly ownerPod?: string
+  /** 续约节流（毫秒，默认 10000）。 */
+  readonly liveLeaseRenewMs?: number
 }
 
 /**
@@ -648,6 +699,14 @@ export class PersistenceCoordinator<TornMarker = unknown> {
   private readonly writeBatchMaxDelayMs: number
   /** 判定崩溃孤儿的安静窗口（毫秒）。 */
   private readonly interruptedFreshnessMs: number
+  /** 会话活性租约端口（缺省=单副本语义）。 */
+  private readonly liveLease: LiveSessionLeasePort | undefined
+  /** 本副本的宿主 Pod 名。 */
+  private readonly ownerPod: string
+  /** 续约节流窗口（毫秒）。 */
+  private readonly liveLeaseRenewMs: number
+  /** 本副本已持有租约的会话与代数、上次续约时刻。 */
+  private readonly leaseHeld = new Map<SessionId, { generation: number; renewedAt: number }>()
 
   constructor(
     private ctx: Context,
@@ -668,6 +727,9 @@ export class PersistenceCoordinator<TornMarker = unknown> {
     }
     this.writeBatchMaxDelayMs = options.writeBatchMaxDelayMs
     this.interruptedFreshnessMs = options.interruptedFreshnessMs ?? DEFAULT_INTERRUPTED_FRESHNESS_MS
+    this.liveLease = options.liveLease
+    this.ownerPod = options.ownerPod ?? 'local'
+    this.liveLeaseRenewMs = options.liveLeaseRenewMs ?? DEFAULT_LIVE_LEASE_RENEW_MS
     this.preparations = new SessionPreparations(options.preparedSessionCacheSize)
     this.installWritePath()
   }
@@ -1090,6 +1152,11 @@ export class PersistenceCoordinator<TornMarker = unknown> {
     if (existing?.owner !== undefined) {
       throw new Error(`session "${id}" already has a live persistence owner`)
     }
+    // 跨副本闸门：别的副本正在写这个会话时**不认领**。认领会补一条 session/end-seed
+    // （seq 取自存储长度），与那边正在追加的 seq 撞主键，把对方正在跑的一轮打成 error。
+    // 返回 undefined 与「revision 已变」同一语义：调用方按只读视图处理，不写任何东西。
+    const holder = await this.liveLease?.peek(id)
+    if (holder !== undefined && holder.ownerPod !== this.ownerPod) return undefined
     if (!await this.isPreparedSourceCurrent(source)) return undefined
     if (source.tornMarker !== undefined || source.closers.length > 0) {
       await this.backend.commitRepair(source.inspection.meta, source.tornMarker, source.closers)
@@ -1106,6 +1173,16 @@ export class PersistenceCoordinator<TornMarker = unknown> {
     state.cursor = cursor
     state.materialized = true
     this.states.set(id, state)
+    // 认领写入权；抢不到说明别人刚抢到，那就退回只读（同样不写任何东西）。
+    const lease = this.liveLease
+    if (lease !== undefined) {
+      const claimed = await lease.claim(id, this.ownerPod)
+      if (claimed === undefined) {
+        this.states.delete(id)
+        return undefined
+      }
+      this.leaseHeld.set(id, { generation: claimed.generation, renewedAt: Date.now() })
+    }
     return {
       source,
       state,
@@ -1488,7 +1565,29 @@ export class PersistenceCoordinator<TornMarker = unknown> {
     if (suffix.length > 0) await this.appendCore(session.header.id, suffix)
   }
 
+  /**
+   * 节流续约：每活会话最多每 {@link liveLeaseRenewMs} 写一行。
+   *
+   * 续约失败说明写入权已被别的副本接管（我们这边停了或网络断了），此时继续按本地状态写
+   * 就会重演「两个副本撞主键」，所以直接放弃本地持久化状态，让上层重新按只读看待这个会话。
+   * @param session - 正在写的事件源。
+   * @returns 无。
+   */
+  private async renewLease(session: Session): Promise<void> {
+    const lease = this.liveLease
+    if (lease === undefined) return
+    const held = this.leaseHeld.get(session.id)
+    if (held === undefined) return
+    const now = Date.now()
+    if (now - held.renewedAt < this.liveLeaseRenewMs) return
+    held.renewedAt = now
+    if (await lease.renew(session.id, this.ownerPod, held.generation)) return
+    this.leaseHeld.delete(session.id)
+    this.states.delete(session.id)
+  }
+
   private async flush(session: Session): Promise<void> {
+    await this.renewLease(session)
     const live = this.initFor(session)
     live.writes.cancelAutomaticWait()
     try {

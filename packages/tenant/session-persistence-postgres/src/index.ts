@@ -8,7 +8,7 @@
  * @module @deepseek-ai/dsh-session-persistence-postgres
  */
 
-import { SandboxLeaseClient } from './lease.ts'
+import { SandboxLeaseClient, SessionLeaseClient } from './lease.ts'
 import { PostgresSchema } from './schema.ts'
 import { SessionEventFeed } from './session-event-feed.ts'
 import { createPgSessionEventChannel } from './session-event-channel.ts'
@@ -99,7 +99,8 @@ export class PostgresSessionPersistence extends SessionPersistence {
     // 租约表是宿主多副本协调的前提；建表失败不该拖垮会话存储（单副本部署根本不用它），
     // 但必须留痕——否则多副本时会以「所有副本都抢不到租约」的方式表现。
     ctx.effect(() => {
-      void new PostgresSchema(executor).ensureLease().catch((error: unknown) => {
+      const pgSchema = new PostgresSchema(executor)
+      void Promise.all([pgSchema.ensureLease(), pgSchema.ensureSessionLease()]).catch((error: unknown) => {
         ctx.logger.warn(
           'session-persistence-postgres: could not materialize %s: %s',
           'sandbox_lease', error instanceof Error ? error.message : String(error),
@@ -111,6 +112,9 @@ export class PostgresSessionPersistence extends SessionPersistence {
       preparedSessionCacheSize,
       writeBatchMaxDelayMs,
       interruptedFreshnessMs: config.interruptedFreshnessMs ?? 90_000,
+      // 会话活性租约：别的副本正在写的会话，本副本不认领（不写种子），从而不会撞 seq 主键。
+      liveLease: new SessionLeaseClient(executor),
+      ownerPod: process.env.HOSTNAME ?? 'local',
     })
     // The store maintains the conversation index in the same transactions as
     // the logs it indexes, so serving it needs no second pool or second owner.
