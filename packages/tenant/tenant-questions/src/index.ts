@@ -17,7 +17,7 @@
 import { randomUUID } from 'node:crypto'
 import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import { currentTenant, currentUser, requireTenant, requireUser } from '@deepseek-ai/dsh-tenant'
 import type {
   AskUserQuestionAnswer, AskUserQuestionRequest, UserQuestionProvider,
@@ -143,6 +143,12 @@ export class TenantQuestionService extends Service {
     const user = requireUser()
     const live = [...this.pending.values()]
       .filter(pending => pending.tenant === tenant.id && pending.user === user)
+    // 本副本没有这个 ask 时，判据回到日志：回答请求被负载均衡到哪个副本是不可控的，
+    // 只认进程内 pending 会让「同一个会话的提问与回答落在不同副本」直接 400（现场即此）。
+    if (live.length === 0 || !live.some(candidate => String(candidate.id) === String((payload as { questionId?: unknown })?.questionId))) {
+      const recovered = await this.recoverFromLog(payload)
+      if (recovered !== undefined) return recovered
+    }
     const accepted = answerPayloadSchema(live).parse(payload)
     const pending = live.find(candidate => String(candidate.id) === accepted.questionId)
     /* v8 ignore next 3 -- the branch that accepted this payload was built from
@@ -160,6 +166,35 @@ export class TenantQuestionService extends Service {
     }
     pending.resolve(answer)
     return { questionId: pending.id, sessionId: pending.session.id }
+  }
+
+  /**
+   * 跨副本回答：从日志恢复提问、校验答案、把决定写回日志。
+   * @param payload - 请求载荷（未校验）。
+   * @returns 受理回执；日志里没有可回答的同 id 提问时为 undefined（交由原路径报错）。
+   */
+  private async recoverFromLog(payload: unknown): Promise<TenantQuestionAnswerReceipt | undefined> {
+    const sessionId = (payload as { sessionId?: unknown })?.sessionId
+    const questionId = (payload as { questionId?: unknown })?.questionId
+    if (typeof sessionId !== 'string' || typeof questionId !== 'string') return undefined
+    const recovered = await this.recoverAsk(sessionId as SessionId, questionId)
+    if (recovered === undefined) return undefined
+    // 用日志里的提问快照做校验：与本地 pending 同一套规则，回答必须逐条对上题目提供的选项。
+    const synthetic = {
+      id: questionId,
+      tenant: requireTenant().id,
+      user: requireUser(),
+      session: { id: sessionId } as PendingQuestion['session'],
+      questions: recovered.questions,
+      expiresAtMs: Number.MAX_SAFE_INTEGER,
+      resolve: () => {},
+      reject: () => {},
+    } as unknown as PendingQuestion
+    const accepted = answerPayloadSchema([synthetic]).parse(payload)
+    const answer = toAnswer(accepted.answer)
+    const written = await this.appendDecision(sessionId as SessionId, questionId, answer)
+    if (!written) return undefined
+    return { questionId: questionId as TenantQuestionId, sessionId: sessionId as SessionId }
   }
 
   /**
@@ -235,9 +270,15 @@ export class TenantQuestionService extends Service {
       }
       const timer = setTimeout(() => { this.timeout(pending) }, this.answerTimeoutMs)
       timer.unref?.()
+      // 同一条 ask 的另一半：别的副本可能已经把决定写进日志，这里轮询把它取回来。
+      const watcher = setInterval(() => {
+        void this.watchDecision(pending).catch(() => { /* 读日志失败下一拍再试 */ })
+      }, 1_000)
+      watcher.unref?.()
       const onAbort = (): void => { this.abandon(pending) }
       pending.release = () => {
         clearTimeout(timer)
+        clearInterval(watcher)
         request.signal?.removeEventListener('abort', onAbort)
       }
       this.pending.set(id, pending)
@@ -246,6 +287,97 @@ export class TenantQuestionService extends Service {
       // live signal here cannot have been aborted before this listener existed.
       request.signal?.addEventListener('abort', onAbort, { once: true })
     })
+  }
+
+  /**
+   * 读一个会话的完整事件日志（跨副本回答与观察都靠它）。
+   *
+   * 生产实现是会话持久化服务；测试里可以没有它，此时跨副本路径退化为"没有可恢复的提问"。
+   * @param sessionId - 会话 id。
+   * @returns 该会话的事件；读不到时为空数组。
+   */
+  private async readLog(sessionId: SessionId): Promise<readonly SessionEvent[]> {
+    const persistence = this.ctx.get('sessionPersistence') as {
+      readFrom?: (id: SessionId, fromSeq: number) => Promise<{ events: readonly SessionEvent[] }>
+    } | undefined
+    if (persistence?.readFrom === undefined) return []
+    try {
+      const { events } = await persistence.readFrom(sessionId, 0)
+      return events
+    } catch {
+      return []
+    }
+  }
+
+  /**
+   * 从日志里恢复一个「已提问、未决定」的 ask。
+   *
+   * 回答落在哪个副本是不可控的：本副本没有 pending 时，判据必须回到日志——那里有
+   * `user-question/asked` 的完整快照，也有是否已经 `user-question/decided`。
+   * @param sessionId - 会话 id。
+   * @param questionId - 提问 id。
+   * @returns 提问快照与该 ask 的事件起点；没有可回答的 ask 时为 undefined。
+   */
+  private async recoverAsk(
+    sessionId: SessionId, questionId: string,
+  ): Promise<{ questions: AskUserQuestionRequest['questions']; seq: number } | undefined> {
+    const events = await this.readLog(sessionId)
+    let asked: { seq: number; questions: AskUserQuestionRequest['questions'] } | undefined
+    let decided = false
+    for (const event of events) {
+      if (event.type === 'user-question/asked' && String((event.data as { id?: unknown }).id) === questionId) {
+        asked = { seq: event.seq, questions: (event.data as { questions: AskUserQuestionRequest['questions'] }).questions }
+      } else if (event.type === 'user-question/decided'
+        && String((event.data as { id?: unknown }).id) === questionId) {
+        decided = true
+      }
+    }
+    if (asked === undefined || decided) return undefined
+    return asked
+  }
+
+  /**
+   * 把回答写成日志里的 `user-question/decided`（跨副本路径的落库半边）。
+   * @param sessionId - 会话 id。
+   * @param questionId - 提问 id。
+   * @param answer - 已校验的回答。
+   * @returns 写入是否成功。
+   */
+  private async appendDecision(sessionId: SessionId, questionId: string, answer: AskUserQuestionAnswer): Promise<boolean> {
+    const persistence = this.ctx.get('sessionPersistence') as {
+      append?: (id: SessionId, events: readonly SessionEvent[]) => Promise<unknown>
+    } | undefined
+    if (persistence?.append === undefined) return false
+    const decision = {
+      type: 'user-question/decided',
+      time: Date.now(),
+      data: { id: questionId, outcome: 'answered', answer },
+    }
+    await persistence.append(sessionId, [decision as unknown as SessionEvent])
+    return true
+  }
+
+  /**
+   * 拥有该轮的副本：等回答期间轮询日志，发现别的副本写下的决定就按它继续。
+   *
+   * 这是「回答可以落在任意副本」的另一半：写入方把决定落进日志，拥有方从日志读到，
+   * 于是不需要任何跨进程调用，也不怕拥有方中途重启（重启后日志仍在，只是这一轮已结束）。
+   * @param pending - 等待中的 ask。
+   */
+  private async watchDecision(pending: PendingQuestion): Promise<void> {
+    if (this.pending.get(pending.id) !== pending) return
+    const events = await this.readLog(pending.session.id)
+    for (const event of events) {
+      if (event.type !== 'user-question/decided') continue
+      const data = event.data as { id?: unknown; outcome?: unknown; answer?: unknown }
+      if (String(data.id) !== String(pending.id) || data.outcome !== 'answered') continue
+      if (this.pending.get(pending.id) !== pending) return
+      // 决定已经在日志里了，这里只把等待中的工具调用放行，不再重复 append。
+      this.pending.delete(pending.id)
+      pending.release?.()
+      pending.resolve(toAnswer(data.answer as Parameters<typeof toAnswer>[0]))
+      return
+    }
   }
 
   /** The configured deadline passed: record it and reject with the reason to act on. */
