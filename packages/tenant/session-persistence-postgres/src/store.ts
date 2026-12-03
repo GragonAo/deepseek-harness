@@ -56,7 +56,9 @@ export class PostgresSessionStore implements PersistenceBackend<never> {
       `SELECT event FROM ${partition}.session_event WHERE id = $1 AND seq > $2 ORDER BY seq`,
       [sessionId, afterSeq],
     )
-    return rows.map(row => JSON.parse(String(row.event)) as SessionEvent)
+    // pg 已经把 jsonb 解析成对象（与 readFrom 等处同一约定：`row.event as SessionEvent`）。
+    // 这里若再 JSON.parse(String(...)) 会拿到 "[object Object]" 并抛错——远端投递会被静默吞掉。
+    return rows.map(row => row.event as SessionEvent)
   }
 
   constructor(readonly executor: SqlExecutor) {
