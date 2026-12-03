@@ -7,7 +7,7 @@
  */
 
 import { CONFIG_PATH_ENV, TenantAppConfigError, loadTenantAppConfig } from './config.ts'
-import { createTenantApp } from './compose.ts'
+import { cancelRunningTurns, createTenantApp } from './compose.ts'
 
 /** 用法说明。 */
 const USAGE = `用法：dsh-tenant --config <配置文件>
@@ -44,11 +44,18 @@ async function main(): Promise<void> {
   const shutdown = (signal: NodeJS.Signals): void => {
     if (closing) return
     closing = true
-    process.stdout.write(`收到 ${signal}，正在释放租户服务\n`)
-    void app.dispose().then(() => process.exit(0), (error: unknown) => {
-      process.stderr.write(`释放失败：${(error as Error).message}\n`)
-      process.exit(1)
-    })
+    process.stdout.write(`收到 ${signal}，正在结束在跑的轮次并释放租户服务\n`)
+    // 先取消在跑的轮次（会写出带原因的 turn/end），再释放整个组合：
+    // 顺序反了的话持久化已经拆掉，那些轮次只会留下半条日志。
+    void cancelRunningTurns(app.ctx)
+      .catch((error: unknown) => {
+        process.stderr.write(`结束在跑轮次失败：${(error as Error).message}\n`)
+      })
+      .then(() => app.dispose())
+      .then(() => process.exit(0), (error: unknown) => {
+        process.stderr.write(`释放失败：${(error as Error).message}\n`)
+        process.exit(1)
+      })
   }
   for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, shutdown)
 

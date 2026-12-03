@@ -129,6 +129,37 @@ export async function createTenantApp(config: TenantAppConfig): Promise<TenantAp
   }
 }
 
+/**
+ * 优雅停机：把还在跑的轮次明确结束，而不是让它们变成崩溃孤儿。
+ *
+ * 进程被 SIGTERM 之后，如果什么都不做，那些跑到一半的轮次只会停在日志中间；下一次启动时
+ * 持久化层把它们收尾成 `interrupted`——对用户来说就是「回答突然停住，也没有任何说明」，
+ * 分不清是模型挂了还是服务重启。这里主动 cancel，让每一轮都写出带原因的 `turn/end`
+ * （`aborted` + `disposed`），历史与重连后的客户端都能看到明确的结束原因。
+ * @param ctx - 组合上下文。
+ * @param waitMs - 取消后等待持久化落盘的上界（毫秒）；不能无限等，停机是有预算的。
+ * @returns 取消并等待落盘完成的 promise。
+ */
+export async function cancelRunningTurns(ctx: Context, waitMs = 2_000): Promise<void> {
+  const agents = ctx.get('agents') as {
+    get?: (id: never) => { cancel: (cause: { kind: 'disposed' }) => void } | undefined
+  } | undefined
+  const sessions = ctx.get('sessions') as { list?: () => readonly { id: string }[] } | undefined
+  if (agents?.get === undefined || sessions?.list === undefined) return
+  let cancelled = 0
+  for (const session of sessions.list()) {
+    const agent = agents.get(session.id as never)
+    if (agent === undefined) continue
+    // `disposed` 是语义上最接近「进程要走了」的取消原因；前端据此显示「服务重启导致中断」。
+    agent.cancel({ kind: 'disposed' })
+    cancelled += 1
+  }
+  if (cancelled === 0) return
+  ctx.logger.info('tenant-app: cancelled %d running turn(s) before shutdown', cancelled)
+  // 给持久化一点时间把 turn/end 写下去；上界固定，避免停机卡住。
+  await new Promise(resolve => setTimeout(resolve, waitMs))
+}
+
 /** 组合里已挂上的一块插件与它的 fiber：启动末尾用它核对这一块真的加载成功了。 */
 interface Mounted {
   /** 诊断里指认这一块的名字，例如 `组合行 tools-restriction（@deepseek-ai/dsh-tools-restriction）`。 */
