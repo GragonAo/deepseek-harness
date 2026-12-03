@@ -1,0 +1,24 @@
+{{- /*
+Headless service：给每个宿主副本一个稳定 DNS 名
+（<pod>.{{ .Values.names.tenantHost }}-headless.<ns>.svc.cluster.local）。
+
+中继拿它做按会话路由：目标副本 = hash(sessionId) % replicas，然后直连
+{{ .Values.names.tenantHost }}-<i> 的这个名字。不设 clusterIP，所以 kube-proxy 不做
+负载均衡——解析出来就是那一个 Pod。
+*/ -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Values.names.tenantHost }}-headless
+  namespace: {{ include "dsh.namespace" . }}
+  labels:
+    {{- include "dsh.labels" (dict "root" . "component" .Values.names.tenantHost) | nindent 4 }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    {{- include "dsh.selectorLabels" (dict "component" .Values.names.tenantHost) | nindent 4 }}
+  ports:
+    - name: {{ .Values.names.portName }}
+      port: {{ .Values.service.tenant.port }}
+      targetPort: {{ .Values.names.portName }}

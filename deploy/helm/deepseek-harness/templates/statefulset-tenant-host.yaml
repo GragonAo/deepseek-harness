@@ -1,19 +1,22 @@
 {{- $c := .Values.names.tenantHost }}
 apiVersion: apps/v1
-kind: Deployment
+kind: StatefulSet
 metadata:
   name: {{ $c }}
   namespace: {{ include "dsh.namespace" . }}
   labels:
     {{- include "dsh.labels" (dict "root" . "component" $c) | nindent 4 }}
 spec:
-  progressDeadlineSeconds: 600
   replicas: {{ .Values.availability.replicas | default 1 }}
+  # 稳定 Pod 名是「按会话路由」的前提：中继用 hash(sessionId) % replicas 选中
+  # dsh-tenant-host-<i>，靠 headless service 直接解析到这个 Pod，与随机负载均衡无关。
+  serviceName: {{ .Values.names.tenantHost }}-headless
+  podManagementPolicy: Parallel
   revisionHistoryLimit: 10
   selector:
     matchLabels:
       {{- include "dsh.selectorLabels" (dict "component" $c) | nindent 6 }}
-  strategy:
+  updateStrategy:
     type: {{ .Values.strategy.type }}
     {{- with .Values.strategy.rollingUpdate }}
     rollingUpdate:
