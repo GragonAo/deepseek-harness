@@ -51,6 +51,11 @@ export interface Config {
   preparedSessionCacheSize?: number
   /** Fixed live-event coalescing window; not a backend completion deadline. */
   writeBatchMaxDelayMs?: number
+  /**
+   * 多久没有新事件才把未收尾的尾轮次判成崩溃孤儿（毫秒，默认 90000）。
+   * 多副本下这是防止「刷新页面 → 另一个副本冷加载 → 把在跑的轮次关掉」的闸门。
+   */
+  interruptedFreshnessMs?: number
 }
 
 /** PostgreSQL `SessionPersistence` provider with a tenant-schema physical codec. */
@@ -105,6 +110,7 @@ export class PostgresSessionPersistence extends SessionPersistence {
     this.coordinator = new PersistenceCoordinator(ctx, this.store, {
       preparedSessionCacheSize,
       writeBatchMaxDelayMs,
+      interruptedFreshnessMs: config.interruptedFreshnessMs ?? 90_000,
     })
     // The store maintains the conversation index in the same transactions as
     // the logs it indexes, so serving it needs no second pool or second owner.

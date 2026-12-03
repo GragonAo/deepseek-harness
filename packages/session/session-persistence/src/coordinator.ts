@@ -81,11 +81,23 @@ export function sessionFormatVersionRefusal(id: string, version: number): string
 }
 
 /** Coordinator policy supplied by a concrete persistence backend. */
+/** 默认的「孤儿轮次」安静窗口：90 秒。 */
+const DEFAULT_INTERRUPTED_FRESHNESS_MS = 90_000
+
 export interface PersistenceCoordinatorOptions {
   /** Maximum completed unpublished preparations retained for reuse. */
   readonly preparedSessionCacheSize: number
   /** Maximum intentional batching wait after an idle live queue receives work. */
   readonly writeBatchMaxDelayMs: number
+  /**
+   * 多久没有新事件才把未收尾的尾轮次判成崩溃孤儿（毫秒，默认 90000）。
+   *
+   * 多副本下必需：客户端刷新会让请求落到另一个副本，那边冷加载看到未完成的轮次就合成
+   * `turn/end interrupted` 并落库，而真正在跑的副本还在追加事件 —— 日志于是变成
+   * 「这一轮已结束、内容却还在长」。安静窗口把这种情况挡在门外：一次工具调用的正常
+   * 间隔远小于 90 秒，崩溃残骸也不会长期占着。
+   */
+  readonly interruptedFreshnessMs?: number
 }
 
 /**
@@ -597,6 +609,22 @@ function adoptStoredEvents(events: SessionEvent[], id: SessionId): SessionEvent[
  *
  * @typeParam TornMarker - the backend's opaque torn-tail repair token.
  */
+/**
+ * 判断未收尾的尾轮次是否已经安静到可以判为孤儿。
+ *
+ * 事件里的 `time` 是写入时刻；空日志或读不出时间都按陈旧处理（没有比"什么都没有"更安静的）。
+ * @param events - 已加载的事件。
+ * @param freshnessMs - 安静窗口（毫秒）。
+ * @returns true 表示可以合成收尾事件。
+ */
+function isTailStale(events: readonly SessionEvent[], freshnessMs: number): boolean {
+  const last = events[events.length - 1]
+  if (last === undefined) return true
+  const at = typeof last.time === 'number' ? last.time : 0
+  if (at <= 0) return true
+  return Date.now() - at >= freshnessMs
+}
+
 export class PersistenceCoordinator<TornMarker = unknown> {
   /** Backend bookkeeping keyed by session id (NOT the live Session object). */
   private states = new Map<SessionId, SessionState>()
@@ -618,6 +646,8 @@ export class PersistenceCoordinator<TornMarker = unknown> {
   private chains = new Map<SessionId, Promise<unknown>>()
   /** Resolved fixed write-batching window shared by per-session controllers. */
   private readonly writeBatchMaxDelayMs: number
+  /** 判定崩溃孤儿的安静窗口（毫秒）。 */
+  private readonly interruptedFreshnessMs: number
 
   constructor(
     private ctx: Context,
@@ -637,6 +667,7 @@ export class PersistenceCoordinator<TornMarker = unknown> {
       throw new TypeError(`writeBatchMaxDelayMs must be an integer between 1 and ${MAX_WRITE_BATCH_DELAY_MS}`)
     }
     this.writeBatchMaxDelayMs = options.writeBatchMaxDelayMs
+    this.interruptedFreshnessMs = options.interruptedFreshnessMs ?? DEFAULT_INTERRUPTED_FRESHNESS_MS
     this.preparations = new SessionPreparations(options.preparedSessionCacheSize)
     this.installWritePath()
   }
@@ -1012,8 +1043,14 @@ export class PersistenceCoordinator<TornMarker = unknown> {
       const storedEvents = adoptStoredEvents(events, id)
       this.assertEventsSupported(meta, storedEvents)
 
-      // Preserve complete interrupted events and synthesize only missing closers.
-      const closers = interruptedTurnClosers(storedEvents).map(adoptSessionEvent)
+      // Preserve complete interrupted events and synthesize only missing closers —
+      // but only when the tail has actually gone quiet. A client refresh re-reads the
+      // same session on another replica; closing the turn there would end a turn that
+      // is still running on its owner. Freshness costs one timestamp comparison and
+      // no extra query.
+      const closers = isTailStale(storedEvents, this.interruptedFreshnessMs)
+        ? interruptedTurnClosers(storedEvents).map(adoptSessionEvent)
+        : []
       const balanced = [...storedEvents, ...closers]
       const session = this.ctx.sessions.prepare(id, {
         seed: balanced,
