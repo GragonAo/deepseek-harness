@@ -13,7 +13,7 @@ import { REMOTE_EVENTS_SERVICE } from './remote-events.ts'
 import type { RemoteSessionEventBatch, RemoteSessionEventSource } from './remote-events.ts'
 import { currentSessionVisibility } from './session-visibility.ts'
 import type { SessionVisibility } from './session-visibility.ts'
-import type { Agent, ModelSelection, ModelSelectionRef, AgentOptions, AgentStatus } from '@deepseek-ai/dsh-agent'
+import type { Agent, AgentHandle, ModelSelection, ModelSelectionRef, AgentOptions, AgentStatus } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-presets/types'
 import { AttachmentError, admitEncodedImages } from '@deepseek-ai/dsh-attachment'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
@@ -825,6 +825,10 @@ export interface ApiProxyDefaults {
   cwd: string
   /** Cross-replica event bus source; absent, the mux delivers only in-process sessions. */
   remoteSessionEvents?: RemoteSessionEventSource
+  /** Idle budget before a live agent is evicted to cold (ms); 0/absent disables eviction. */
+  agentIdleTimeoutMs?: number
+  /** Idle-agent reaper scan interval (ms); defaults to 60000. */
+  agentReapIntervalMs?: number
   /** Native open-with-default-application; injectable for carrier tests. */
   openPath?: (path: string, signal: AbortSignal) => Promise<void>
   /** Native text-editor handoff; injectable for settings-document tests. */
@@ -1488,6 +1492,42 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
   const imageAdmissionChains = new WeakMap<Agent, Promise<void>>()
 
   /**
+   * Idle-agent eviction: the owned handle and last-use time of each live agent
+   * this gateway created. A live agent holds its session's full log in memory;
+   * an agent idle past the budget is disposed (its session detaches to cold and
+   * the log frees), and the next prompt resumes it from persistence. The handle
+   * map is the reclaim mechanism the heap-pressure gate waits on.
+   */
+  const agentHandles = new Map<SessionId, AgentHandle>()
+  const agentLastUsed = new Map<SessionId, number>()
+  const agentEvictions = new Map<SessionId, Promise<void>>()
+  const agentIdleTimeoutMs = defaults.agentIdleTimeoutMs ?? 0
+  if (agentIdleTimeoutMs > 0) {
+    const reapIntervalMs = defaults.agentReapIntervalMs ?? 60_000
+    ctx.effect(() => {
+      const timer = setInterval(() => {
+        const now = Date.now()
+        for (const [id, handle] of agentHandles) {
+          if (agentEvictions.has(id)) continue
+          if (handle.agent.status !== 'idle') continue
+          if (now - (agentLastUsed.get(id) ?? now) < agentIdleTimeoutMs) continue
+          // Mark before disposing so a concurrent ensureSession waits for the
+          // teardown and then resumes from persistence instead of racing it.
+          const eviction = handle.dispose().catch((error: unknown) => {
+            ctx.logger.warn(`api-proxy: idle agent "${id}" eviction failed: ${String(error)}`)
+          }).finally(() => {
+            agentHandles.delete(id)
+            agentLastUsed.delete(id)
+            agentEvictions.delete(id)
+          })
+          agentEvictions.set(id, eviction)
+        }
+      }, reapIntervalMs)
+      return () => clearInterval(timer)
+    }, 'api-proxy: idle agent reaper')
+  }
+
+  /**
    * The open tool/call pairing table, one entry per call of a session's open
    * turn. Process-level because the pairing is a fact about the session, not
    * about one subscriber: every mux subscription reads the same table and one
@@ -1512,6 +1552,8 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
   }), 'api-proxy: open tool-call pairing table')
   ctx.effect(() => ctx.on('session/disposed', (session: Session) => {
     openCalls.delete(session.id)
+    agentHandles.delete(session.id)
+    agentLastUsed.delete(session.id)
   }), 'api-proxy: open tool-call pairing release')
 
   /**
@@ -2231,12 +2273,18 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     let creation = sessionCreations.get(sessionId)
     if (creation === undefined) {
       creation = (async () => {
+        // Wait for an in-flight idle eviction so resume races neither the teardown
+        // nor a half-removed session.
+        await agentEvictions.get(sessionId)
         const attached = ctx.sessions.get(sessionId)
         const live = ctx.agents.get(sessionId)
         if (attached !== undefined && hasSubagentOwner(attached, live)) {
           throw new SubagentSessionOwnership(sessionId)
         }
-        if (live !== undefined) return live
+        if (live !== undefined) {
+          agentLastUsed.set(sessionId, Date.now())
+          return live
+        }
 
         // Heap-pressure safety net: bringing a cold session into memory loads its
         // full log. Near the V8 heap limit, backpressure (wait for memory to free)
@@ -2270,11 +2318,14 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           // session's history was produced under that composition, and
           // rebuilding it differently would replay tool calls the model can no
           // longer make.
-          return (await ctx.agents.resume({
+          const handle = await ctx.agents.resume({
             resumeSessionId: sessionId,
             agentOptions: agentOptions(),
             setup: (await composeAgent(storedPreset)).setup,
-          })).agent
+          })
+          agentHandles.set(sessionId, handle)
+          agentLastUsed.set(sessionId, Date.now())
+          return handle.agent
         }
 
         try {
@@ -2283,7 +2334,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           throw new Error(`failed to ensure project directory "${cwd}": ${String(error)}`, { cause: error })
         }
         const composition = await composeAgent(presetId)
-        return (await ctx.agents.create({
+        const handle = await ctx.agents.create({
           sessionId,
           agentOptions: agentOptions(),
           meta: {
@@ -2291,7 +2342,10 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             ...composition.agentPreset === undefined ? {} : { agentPreset: composition.agentPreset },
           },
           setup: composition.setup,
-        })).agent
+        })
+        agentHandles.set(sessionId, handle)
+        agentLastUsed.set(sessionId, Date.now())
+        return handle.agent
       })().catch((error: unknown) => {
         // Another Host entry path may have published the same identity while
         // this operation crossed an asynchronous persistence/filesystem step.

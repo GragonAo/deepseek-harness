@@ -58,6 +58,10 @@ export interface Config {
    * sessions produced by other replicas; absent, only in-process sessions.
    */
   remoteSessionEvents?: RemoteSessionEventSource
+  /** Idle budget before a live agent is evicted to cold (ms); 0/absent disables eviction. */
+  agentIdleTimeoutMs?: number
+  /** Idle-agent reaper scan interval (ms); defaults to 60000. */
+  agentReapIntervalMs?: number
   /**
    * Whether this deployment can hand paths to a native desktop opener —
    * the `hasDocument` capability the agent-preset roster reports. Absent,
@@ -118,6 +122,8 @@ export class ApiProxyService extends Service implements ApiProxy {
     createProjectDirectory: z.boolean().default(true),
     // Cross-replica event bus source: an injected object (not serializable, hence any).
     remoteSessionEvents: z.any().default(undefined as unknown as RemoteSessionEventSource),
+    agentIdleTimeoutMs: z.natural().default(0),
+    agentReapIntervalMs: z.natural().min(1).default(60_000),
   })
 
   readonly sessions: ApiProxy['sessions']
@@ -139,6 +145,8 @@ export class ApiProxyService extends Service implements ApiProxy {
     super(ctx, 'apiProxy')
     const api = createApiProxy(ctx, {
       ...(config.remoteSessionEvents === undefined ? {} : { remoteSessionEvents: config.remoteSessionEvents }),
+      ...(config.agentIdleTimeoutMs === undefined ? {} : { agentIdleTimeoutMs: config.agentIdleTimeoutMs }),
+      ...(config.agentReapIntervalMs === undefined ? {} : { agentReapIntervalMs: config.agentReapIntervalMs }),
       defaultModelSelection: () => ctx.agentDefaultModel.currentSelection(),
       saveDefaultModelSelection: selection => ctx.agentDefaultModel.saveSelection(selection),
       cwd: config.cwd ?? process.cwd(),

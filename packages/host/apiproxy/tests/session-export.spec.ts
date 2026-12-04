@@ -133,6 +133,8 @@ describe('session export compression config', () => {
       coldBlankProbeMaxBytes: 1024,
       userQuestionsProvider: true,
       createProjectDirectory: true,
+      agentIdleTimeoutMs: 0,
+      agentReapIntervalMs: 60000,
     })
     expect(ApiProxyService.Config({ sessionExportCompressionLevel: 0 }))
       .toMatchObject({ sessionExportCompressionLevel: 0, coldBlankProbeMaxBytes: 1024 })

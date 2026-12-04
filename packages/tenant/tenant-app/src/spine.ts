@@ -127,6 +127,10 @@ export const SPINE: readonly SpineRow[] = [
       cwd: containerSessionDir(config),
       createProjectDirectory: false,
       userQuestionsProvider: false,
+      // 空闲 agent 回收：空闲超 5 分钟的活 agent dispose 转会话为冷（释放全量日志内存），
+      // 下次 prompt 从 PG 冷恢复。与堆压准入闸互补：闸防崩，回收让持续高压下也不拒绝。
+      agentIdleTimeoutMs: 300000,
+      agentReapIntervalMs: 60000,
     }),
   },
   {

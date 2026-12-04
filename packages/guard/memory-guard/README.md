@@ -28,6 +28,6 @@ None — the gate neither assembles nor sends provider requests.
 
 ## Known Limitations and Deferred Work
 
-- **The gate does not evict live agents.** Under sustained pressure with no idle-agent eviction, admission waits out its budget and rejects; it prevents exhaustion but does not reclaim memory held by idle live agents. Idle-agent eviction (detach to cold on an idle timeout) is the complementary reclaim mechanism, deferred because it touches the agent lifecycle and single-writer lease.
+- **The gate does not itself evict live agents.** It prevents exhaustion by gating admission; reclaiming memory held by idle live agents is the gateway's idle-agent eviction (`dsh-host-apiproxy`'s `agentIdleTimeoutMs`), which disposes idle agents back to cold storage. With eviction enabled, sustained pressure frees memory and admission keeps flowing; with it disabled, admission waits out its budget and rejects.
 - **Rejection surfaces as a failed prompt.** `MemoryPressureError` reaches the caller through the gateway's generic error path; a client retries. A dedicated retryable wire status is deferred.
 - **Heap fraction is process-global.** The gate reads the whole process heap, not per-tenant usage; one tenant's long sessions can backpressure another's admission. Per-tenant accounting is deferred.

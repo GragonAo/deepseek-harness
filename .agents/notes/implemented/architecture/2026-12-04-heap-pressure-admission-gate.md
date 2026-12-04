@@ -18,13 +18,13 @@ The gate owns no lifecycle and evicts nothing — it only gates admission, so it
 
 ## Alternatives considered
 
-- **Idle-agent eviction (detach to cold on an idle timeout).** Reclaims memory rather than just gating, but touches the agent lifecycle, the carrier scope, and the single-writer lease; deferred as the complementary reclaim mechanism because of that risk.
+- **Idle-agent eviction (detach to cold on an idle timeout).** Reclaims memory rather than just gating; implemented as the gateway's complementary mechanism (see [idle-agent eviction](2026-12-04-idle-agent-eviction.md)). The gate prevents exhaustion; eviction keeps admission flowing under sustained load.
 - **A live-session count cap.** Deterministic but blind to session size (one huge session versus many small ones); the heap fraction adapts to actual memory.
 - **Reject without waiting.** Simpler, but refuses prompts that a brief wait would admit; backpressure honors "slower is acceptable" before refusing.
 
 ## Consequences
 
-Near the heap limit, new session admission waits for memory to free and then rejects if it does not, preventing exhaustion. The cost: under sustained pressure with no idle-agent eviction, admission waits out its budget and rejects (a failed prompt the client retries), and the gate is process-global so one tenant's long sessions can backpressure another's admission. `MemoryPressureError` reaches the caller through the gateway's generic error path; a dedicated retryable wire status is deferred.
+Near the heap limit, new session admission waits for memory to free and then rejects if it does not, preventing exhaustion. With the gateway's idle-agent eviction enabled, sustained pressure frees idle logs and admission keeps flowing; with eviction disabled, admission waits out its budget and rejects (a failed prompt the client retries). The gate is process-global, so one tenant's long sessions can backpressure another's admission. `MemoryPressureError` reaches the caller through the gateway's generic error path; a dedicated retryable wire status is deferred.
 
 ## Testing
 
