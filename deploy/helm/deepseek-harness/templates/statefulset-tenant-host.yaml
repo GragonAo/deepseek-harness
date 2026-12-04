@@ -46,6 +46,12 @@ spec:
                  模型各通道的 key 跟着通道走（models.channels.<名字>.apiKey），变量名按通道名推导，
                  与租户配置里同通道的 apiKeyEnv 是同一个名字。 */}}
           env:
+            {{- with .Values.nodeOptions }}
+            {{- if .maxOldSpaceMb }}
+            - name: NODE_OPTIONS
+              value: {{ printf "--max-old-space-size=%v" .maxOldSpaceMb | quote }}
+            {{- end }}
+            {{- end }}
             - name: DSH_TENANT_OIDC_SECRET
               value: {{ .Values.credentials.tenantOidcSecret | quote }}
             {{- with .Values.credentials.skillIngestToken }}

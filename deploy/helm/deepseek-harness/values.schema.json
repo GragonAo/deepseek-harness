@@ -839,6 +839,16 @@
           }
         }
       }
+    },
+    "nodeOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "maxOldSpaceMb": {
+          "type": "integer",
+          "minimum": 256
+        }
+      }
     }
   },
   "$defs": {
