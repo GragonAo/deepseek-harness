@@ -1679,6 +1679,26 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     ]
   }
 
+  // --- Agent 生命周期日志 ---------------------------------------------------
+  // 宿主原来只记请求级日志（path=/api/xxx），agent 的创建与消失完全不可见。现场出现过
+  // 「三个子代理不再写入、也没有写 turn/end」——事后无法判断它们何时、因为什么离开，
+  // 只能靠猜。这几行把「谁建了、谁没了、还剩几个」变成可查的事实。
+  ctx.on('agent/created', (payload) => {
+    const header = payload.agent.session.header
+    ctx.logger.info('agent-lifecycle: created session=%s origin=%s parent=%s live=%d',
+      payload.agent.session.id, String(header.origin ?? '-'), String(header.parentSession ?? '-'),
+      typeof ctx.agents.list === 'function' ? ctx.agents.list().length : -1)
+  })
+  ctx.on('agent/disposed', (payload) => {
+    const session = payload.agent.session
+    const header = session.header
+    // 离开前最后一条事件是什么，是区分「静默消失」与「正常收尾」的关键。
+    const last = session.events[session.events.length - 1]
+    ctx.logger.info('agent-lifecycle: disposed session=%s origin=%s last-event=%s live=%d',
+      session.id, String(header.origin ?? '-'), last === undefined ? '-' : last.type,
+      typeof ctx.agents.list === 'function' ? ctx.agents.list().length : -1)
+  })
+
   ctx.on('session/event', (session, event) => {
     if (event.type !== 'agent/inbox/spliced') return
     const agent = ctx.agents.get(session.id)
