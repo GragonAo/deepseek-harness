@@ -78,6 +78,8 @@ export class SessionEventBusRedis extends Service {
   })
 
   private readonly redis: Redis
+  /** Dedicated connection for the blocking XREAD so it never head-of-line-blocks publish XADD. */
+  private readonly readerRedis: Redis
   private readonly listeners = new Set<(batch: RemoteSessionEventBatch) => void>()
   /** Stream key → last delivered stream id. */
   private readonly streamIds = new Map<string, string>()
@@ -91,6 +93,13 @@ export class SessionEventBusRedis extends Service {
     this.redis = new Redis(config.url, { lazyConnect: false, maxRetriesPerRequest: 1 })
     this.redis.on('error', (error: unknown) => {
       this.ctx.logger.warn(`session-event-bus-redis: redis error: ${error instanceof Error ? error.message : String(error)}`)
+    })
+    // A blocking XREAD occupies its connection until data or timeout; sharing it
+    // with publish XADD would queue publishes behind the block (up to blockMs of
+    // delivery latency). The reader gets its own connection.
+    this.readerRedis = this.redis.duplicate()
+    this.readerRedis.on('error', (error: unknown) => {
+      this.ctx.logger.warn(`session-event-bus-redis: reader redis error: ${error instanceof Error ? error.message : String(error)}`)
     })
 
     // Publish only after the durable commit: the stream is a subset of the log.
@@ -108,6 +117,9 @@ export class SessionEventBusRedis extends Service {
       this.stopReader()
       this.listeners.clear()
       void this.redis.quit().catch(() => {
+        // Already closed or unreachable; nothing left to deliver.
+      })
+      void this.readerRedis.quit().catch(() => {
         // Already closed or unreachable; nothing left to deliver.
       })
     }, 'session-event-bus-redis teardown')
@@ -182,7 +194,7 @@ export class SessionEventBusRedis extends Service {
           continue
         }
         const ids = keys.map(key => this.streamIds.get(key) as string)
-        const xread = this.redis.xread.bind(this.redis) as (...args: Array<string | number>) => Promise<XreadResult>
+        const xread = this.readerRedis.xread.bind(this.readerRedis) as (...args: Array<string | number>) => Promise<XreadResult>
         const result = await xread('BLOCK', blockMs, 'COUNT', readCount, 'STREAMS', ...keys, ...ids)
         if (result === null) {
           // A real XREAD BLOCK already waited; yield a macrotask so a fast-empty

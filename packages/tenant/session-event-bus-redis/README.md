@@ -5,7 +5,7 @@ Redis Stream live event bus for multi-replica tenant hosts — **execution/deliv
 ## Model
 
 - **Publish (owner).** On the post-durability `session/committed` feed, the owner `XADD`s each committed event to a per-tenant stream `<keyPrefix><tenantId>` with `MAXLEN ~ streamMaxLen`. Publishing only after the PostgreSQL commit keeps the stream a subset of the durable log.
-- **Deliver (any replica).** While at least one mux subscriber is present, the bus `SCAN`s the stream set and `XREAD BLOCK`s it, groups entries by session, dedups by `seq`, and emits incremental `RemoteSessionEventBatch`es. `events.mux` consumes these for sessions it does not produce locally (local sessions use the in-process fan-out fast path).
+- **Deliver (any replica).** While at least one mux subscriber is present, the bus `SCAN`s the stream set and `XREAD BLOCK`s it, groups entries by session, dedups by `seq`, and emits incremental `RemoteSessionEventBatch`es. `events.mux` consumes these for sessions it does not produce locally (local sessions use the in-process fan-out fast path). The blocking `XREAD` runs on a **dedicated connection** (`duplicate()`) so it never head-of-line-blocks the publish `XADD` on the main connection — each host holds two Redis connections (publish + reader), stable for the process lifetime.
 - **Source of truth.** PostgreSQL stays authoritative: cold history and any gap beyond the stream retention window are served from PostgreSQL (`readFrom`), not this bus. A Redis outage degrades cross-replica live delivery only; it never loses durable events.
 
 The bus exposes itself under the service name `remoteSessionEvents` (structurally the `RemoteSessionEventSource` face `dsh-host-apiproxy` reads), so the gateway depends on no bus implementation.

@@ -20,6 +20,7 @@ class FakeRedis {
   scanCalls = 0
   constructor() { FakeRedis.instances.push(this) }
   on(): this { return this }
+  duplicate(): this { return this }
   async xadd(key: string, ...args: string[]): Promise<string> {
     this.xadds.push({ key, args })
     return '1-0'
