@@ -21,16 +21,32 @@ export const TOOL_OUTCOME_UNKNOWN = 'TOOL_OUTCOME_UNKNOWN'
  * interrupted `turn/end`; sequences continue the log and timestamps reuse the
  * last real event. A balanced or empty log returns no events.
  *
+ * Only the final turn can be open: every turn boundary resets the turn/step
+ * cursor and the pending-call table, so the fold's outcome is decided by the
+ * suffix from the last boundary. That boundary is located backwards — a
+ * balanced log stops at its final `turn/end` near the tail, a crashed one at
+ * the open turn's `turn/start` — and only the suffix is folded, so a long
+ * session's repair costs its last turn rather than its whole history.
+ *
  * @param events - the loaded durable log to scan (a valid committed prefix, possibly with a crash tail).
  * @returns the synthetic closer events to append after `events`, in order; empty when the log is already balanced.
  */
 export function interruptedTurnClosers(events: readonly SessionEvent[]): SessionEvent[] {
+  let boundary = events.length - 1
+  while (boundary >= 0) {
+    const type = (events[boundary] as SessionEvent).type
+    if (type === 'turn/start' || type === 'turn/end') break
+    boundary -= 1
+  }
+  // No turn boundary anywhere: no turn ever opened, nothing to close.
+  if (boundary < 0) return []
   let openTurn: number | null = null
   let openStep: number | null = null
   // Reset at each turn boundary so earlier calls cannot leak into tail repair.
   // Assistant blocks register calls; later `tool/call` events add their seqs to `sourceEventSeqs`.
   const pendingCalls = new Map<CallId, { step: number; callSeq?: number }>()
-  for (const event of events) {
+  for (let index = boundary; index < events.length; index += 1) {
+    const event = events[index] as SessionEvent
     switch (event.type) {
       case 'turn/start':
         openTurn = event.data.turn

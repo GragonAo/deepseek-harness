@@ -252,10 +252,41 @@ export abstract class SessionPersistence extends Service {
    * @param id - the persisted session to read.
    * @param fromSeq - first event seq to include; a non-negative safe integer.
    * @param signal - optional cancellation for queued and backend read work.
-   * @returns the header and the stored events with `seq >= fromSeq`.
+   * @param limit - optional maximum number of suffix events to return, in seq
+   * order; a positive safe integer. The bound applies to the returned events
+   * on every backend, including sequential media that parse the whole artifact.
+   * @returns the header and the stored events with `seq >= fromSeq`, at most
+   * `limit` of them when given.
    */
-  abstract readFrom(id: SessionId, fromSeq: number, signal?: AbortSignal):
+  abstract readFrom(id: SessionId, fromSeq: number, signal?: AbortSignal, limit?: number):
   Promise<{ meta: SessionHeader; events: SessionEvent[] }>
+
+  /**
+   * Read the last `limit` stored events plus the header — the cold-tail
+   * primitive for readers that only need the end of a long log (a tail page,
+   * a latest-activity probe). Like {@link readFrom} it is a detached physical
+   * read: no preparation cache, torn-tail truncation, synthetic closers, or
+   * coordinator-state publication, and only events from the valid contiguous
+   * stored prefix are returned. Events come back in ascending seq order; a
+   * `limit` at or beyond the stored length returns the whole log. Seek-capable
+   * backends read only the tail; sequential media parse the whole artifact and
+   * slice — the primitive bounds what is RETURNED, not every backend's
+   * physical read.
+   * @param id - the persisted session to read.
+   * @param limit - maximum number of trailing events to return; a positive
+   * safe integer, otherwise a TypeError rejects.
+   * @param signal - optional cancellation for queued and backend read work.
+   * @returns the header and the last `limit` stored events in seq order.
+   * @throws when the session is absent, with the same `not found` error as
+   * {@link readFrom}.
+   */
+  async readTail(id: SessionId, limit: number, signal?: AbortSignal): Promise<{ meta: SessionHeader; events: SessionEvent[] }> {
+    if (!Number.isSafeInteger(limit) || limit < 1) {
+      throw new TypeError(`readTail limit must be a positive safe integer, got ${String(limit)}`)
+    }
+    const { meta, events } = await this.readFrom(id, 0, signal)
+    return { meta, events: events.slice(Math.max(0, events.length - limit)) }
+  }
 
   /**
    * Lightweight listing from metadata, without a full-log parse.
@@ -275,6 +306,22 @@ export abstract class SessionPersistence extends Service {
    * @returns one header and opaque revision per materialized session without loading full logs.
    */
   abstract listSnapshots(signal?: AbortSignal): Promise<SessionPersistenceSnapshot[]>
+
+  /**
+   * Point-read one session's header and revision without reading its event
+   * log — the single-session existence and freshness check that must not pay
+   * a full {@link listSnapshots} scan on a large store. The returned snapshot
+   * equals the matching `listSnapshots` entry: the same detached header and
+   * the same opaque revision. An absent id answers `undefined`. The default
+   * filters {@link listSnapshots}; backends with a metadata index override
+   * this as a single-row read.
+   * @param id - the persisted session to observe.
+   * @param signal - optional cancellation for backend read work.
+   * @returns the header and current revision, or `undefined` when absent.
+   */
+  async snapshot(id: SessionId, signal?: AbortSignal): Promise<SessionPersistenceSnapshot | undefined> {
+    return (await this.listSnapshots(signal)).find(entry => entry.header.id === id)
+  }
 
   /**
    * List the ambient user's conversations from the backend's own index, newest first.

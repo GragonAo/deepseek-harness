@@ -1,0 +1,35 @@
+# Agent Note: Session read paths pay the page, not the log
+
+Status: implemented
+
+## Problem
+
+Long-horizon tenant sessions reach six figures of events, and every read path treated the whole log as its working set even though the incremental primitives already existed. A history tail page copied the entire event array and filtered it twice; an `afterSeq` delta — the recovery read a polling client makes precisely because it missed only a handful of events — filtered the whole log to find them; `historyCutOf` copied the live array on every call; `session.list` re-folded `sessionListMetadata` over every attached session's full log while the projection registry maintained the same value incrementally beside it; `resolveSessionPreset` reverse-scanned the entire log for a selection that can only exist in the blank prefix; and `interruptedTurnClosers` folded the whole history to decide whether the final turn was open. Each of these is O(log length) per call on a log whose length grows with the task, on the same event loop that serves every tenant request. The cold-list variant of this shape already caused a production incident (a 4.52M-event case took 33 s to list and the bridge's 30 s read timeout turned it into a 502); the read paths kept the same shape after the list was fixed.
+
+## Decision
+
+Every hot read is bounded by what it returns, using the seq contiguity the log already guarantees:
+
+- `paginate` and `historyDelta` locate their boundaries with a binary search (`lowerBound`) over the seq-ascending log and copy only the page or the delta window. `hasMore` derives from the located indices, not from a filtered remainder.
+- `historyCutOf` borrows the attached Session's frozen `events` snapshot directly. The snapshot is reused until the next append, so it already is the stable synchronous cut; the defensive full copy added an O(N) allocation per history read without changing the cut.
+- `summarize` takes the registry's incrementally-maintained `sessionListMetadata` cell when the caller already read the projection snapshot; the full-log fold remains only as the fallback for a composition without the projection seam.
+- `resolveSessionPreset` walks the blank prefix forward and stops at the first `turn/start`. Selections are logged only while the session is blank — the sole writer (`agent-preset.select`) refuses a started conversation — so every selection precedes the first turn, and a long conversation's preset resolution costs the handful of events before its first turn.
+- `interruptedTurnClosers` locates the last turn boundary backwards and folds only the suffix from it. Every turn boundary resets the turn/step cursor and the pending-call table, so the suffix decides the outcome; a balanced log stops at its final `turn/end` near the tail, a crashed one at the open turn's `turn/start`.
+- Cold `session.history` reads the suffix and the tail instead of inspecting the whole log: a delta is `readFrom(afterSeq + 1, limit + 1)` (the extra event answers `hasMore`), a page is `readTail` with a window that grows until the message quota fits, the baseline is the persisted projection checkpoint (`coldSnapshot`), and existence is a single-row `snapshot` lookup. The presenter scope resolves from a small head window (the blank prefix), falling back to a full inspection only when that window saturates without reaching a turn. A backend that implements only the core seam — no suffix/tail reads — falls back to one full inspection, the previous behavior, so the incremental path is a progressive enhancement keyed on the same capability probe `listIndexPage` uses. The point lookup also replaces the catalog scans in `inspectApiRemoteSession`, `ensureSession`, and the tenant carrier's `recorded()`. The primitives themselves are the [point-and-tail reads decision](2026-12-04-session-persistence-point-and-tail-reads.md).
+
+## Alternatives considered
+
+- **Keep the full scans and cache whole histories.** Every append invalidates the cache, so an active long task re-reads and re-folds continuously — the cache pays the same O(N) on the hottest path and adds invalidation state.
+- **A persisted message-boundary index.** An extra write-side structure to maintain transactionally, when the contiguous seq contract already makes every boundary a binary search over the in-memory log. The cold path needs no such index either: `readTail` plus a growing window finds the message cut from the stored tail, and the persisted projection checkpoint supplies the baseline.
+- **Resolve the preset from the header alone.** Cheaper still, but wrong for a session that switched while blank: its turns ran under the newer composition, and the header names the creation-time one. The blank-prefix scan keeps the log authoritative at O(blank).
+- **Always inspect the cold log in full.** The previous behavior, and still the fallback for a backend without the suffix/tail primitives; it pays a full read, validation, and fold on every cold history call, which is the cost this decision removes for the backends that can seek.
+
+## Consequences
+
+The cost: the blank-only selection invariant is now load-bearing for preset resolution — a selection logged after the first turn would be ignored, where the old reverse scan would have honored it. The sole writer enforces the invariant, and a test pins the boundary. The repair fold's worst case (a log with no turn boundary at all) still walks the whole log, unchanged; such logs have no open turn and answer `[]`. A cold tail page's projection baseline is read separately from the page, so under a concurrent writer it may reflect a seq at or ahead of the page tail; the client's higher-seq-wins rule converges, where the attached path's single synchronous cut cannot skew. The cold page's worst case — one message group spanning the log — still reads the whole log, the same cost as before and only for that shape.
+
+The gain: a history page, a delta poll, a list row, a preset resolution, and a crash-repair check each cost O(log N + returned window) or O(blank prefix) or O(final turn) instead of O(N); a cold history call costs a point lookup plus a bounded suffix/tail read plus a checkpoint read instead of a full-log inspection and fold. The wire contract is unchanged — the same pages, deltas, summaries, and closers, located rather than scanned.
+
+## Testing
+
+`packages/host/apiproxy/tests/api-proxy-history-delta.spec.ts` pins delta and page cuts at the tail of a 10,000-event log; `packages/host/apiproxy/tests/api-proxy-cold-incremental.spec.ts` pins the cold suffix delta, the growing tail window, the point-lookup catalog miss, and the full-inspection fallback; `packages/preset/agent-presets/tests/session.spec.ts` pins blank-prefix resolution ahead of a long started tail and the first-turn boundary; `packages/core/session/tests/repair.spec.ts` pins closers for the final turn of a 500-turn balanced history. The existing apiproxy, agent-presets, and core/session suites pass.

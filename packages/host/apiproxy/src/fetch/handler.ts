@@ -226,6 +226,29 @@ function fullFrame(narrow: RpcRequest<MuxFrame | HostFrame>): ServerRequest {
 }
 
 /**
+ * One serialized SSE unit per envelope object, shared by every subscription
+ * that receives it: the fan-out pushes the same immutable envelope to many
+ * queues, so stringifying once per event instead of once per subscriber
+ * removes the serialization half of the fan-out's per-connection cost.
+ * Per-subscription baseline frames are fresh objects and simply miss.
+ */
+const serializedFrames = new WeakMap<RpcRequest<MuxFrame | HostFrame>, string>()
+
+/**
+ * Serialize one frame envelope, reusing the unit when another subscription
+ * already serialized the same object.
+ * @param narrow - the frame envelope to serialize.
+ * @returns the `data:` SSE unit for the envelope.
+ */
+function encodeFrame(narrow: RpcRequest<MuxFrame | HostFrame>): string {
+  const cached = serializedFrames.get(narrow)
+  if (cached !== undefined) return cached
+  const unit = `data: ${JSON.stringify(fullFrame(narrow))}\n\n`
+  serializedFrames.set(narrow, unit)
+  return unit
+}
+
+/**
  * Wrap a frame stream as an SSE Response; stops when req.signal aborts. An
  * impl throw mid-stream emits one stream/error frame and then closes.
  *
@@ -262,7 +285,7 @@ function sseResponse(frames: AsyncIterable<RpcRequest<MuxFrame | HostFrame>>): R
           controller.close()
           return
         }
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify(fullFrame(next.value))}\n\n`))
+        controller.enqueue(encoder.encode(encodeFrame(next.value)))
       } catch (error: unknown) {
         // A source that dies after the consumer left has no one left to tell.
         if (detached) return

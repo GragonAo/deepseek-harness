@@ -157,7 +157,7 @@ export class SqliteStore implements PersistenceBackend<number> {
     return row === undefined ? undefined : sqliteRevision(this.storeIdentity, row)
   }
 
-  async loadStoredFrom(id: SessionId, fromSeq: number, signal?: AbortSignal): Promise<StoredSuffix | undefined> {
+  async loadStoredFrom(id: SessionId, fromSeq: number, signal?: AbortSignal, limit?: number): Promise<StoredSuffix | undefined> {
     await this.observe(signal)
     const snapshot = this.readTransaction(() => {
       const row = this.rowFor(id)
@@ -167,7 +167,47 @@ export class SqliteStore implements PersistenceBackend<number> {
     signal?.throwIfAborted()
     if (snapshot === undefined) return undefined
     const { preserved } = scanRows(snapshot.eventRows, snapshot.base)
-    return { meta: rowToMeta(snapshot.row), events: preserved.filter(event => event.seq >= fromSeq) }
+    const events = preserved.filter(event => event.seq >= fromSeq)
+    return { meta: rowToMeta(snapshot.row), events: limit === undefined ? events : events.slice(0, limit) }
+  }
+
+  /**
+   * Read one session's header and revision from its metadata row alone,
+   * without decoding any event row.
+   * @param id - persisted session id to resolve.
+   * @param signal - optional cancellation before or after the metadata query.
+   * @returns the header and source-qualified revision, or `undefined` when absent.
+   */
+  async readStoredSnapshot(
+    id: SessionId,
+    signal?: AbortSignal,
+  ): Promise<{ meta: SessionHeader; revision: PersistenceRevision } | undefined> {
+    await this.observe(signal)
+    const row = this.rowFor(id)
+    signal?.throwIfAborted()
+    return row === undefined ? undefined : { meta: rowToMeta(row), revision: sqliteRevision(this.storeIdentity, row) }
+  }
+
+  /**
+   * Read the last `limit` logical events from the physical tail, without
+   * scanning earlier rows. Packed rows expand to their full member span, so
+   * the returned events are the exact logical tail in ascending seq order.
+   * @param id - persisted session id to resolve.
+   * @param limit - maximum number of trailing events to return (positive
+   *   safe integer, validated by the coordinator).
+   * @param signal - optional cancellation before or after the tail read.
+   * @returns the header and the valid stored tail, or `undefined` when absent.
+   */
+  async loadStoredTail(id: SessionId, limit: number, signal?: AbortSignal): Promise<StoredSuffix | undefined> {
+    await this.observe(signal)
+    const snapshot = this.readTransaction(() => {
+      const row = this.rowFor(id)
+      if (row === undefined) return undefined
+      return { row, preserved: this.physicalTail(id, limit) }
+    })
+    signal?.throwIfAborted()
+    if (snapshot === undefined) return undefined
+    return { meta: rowToMeta(snapshot.row), events: snapshot.preserved.slice(-limit) }
   }
 
   async appendBatch(
@@ -360,6 +400,24 @@ export class SqliteStore implements PersistenceBackend<number> {
     }
     const eventRows = this.db.prepare(sql('select-events-from')).all(id, base).map(decodeEventRow)
     return { base, eventRows }
+  }
+
+  /**
+   * Decode the valid logical tail covering `limit` events. Each physical row
+   * represents at least one logical event, so `limit` descending rows suffice
+   * unless a torn tail consumed part of the window; the window then widens
+   * toward earlier rows until it covers `limit` preserved events or the whole
+   * log.
+   */
+  private physicalTail(id: SessionId, limit: number): SessionEvent[] {
+    let count = limit
+    for (;;) {
+      const rows = this.db.prepare(sql('select-tail-events')).all(id, count).map(decodeEventRow).reverse()
+      if (rows.length === 0) return []
+      const { preserved } = scanRows(rows, (rows[0] as EventRow).seq)
+      if (preserved.length >= limit || rows.length < count) return preserved
+      count *= 2
+    }
   }
 
   private logicalLastEvent(id: SessionId, tailRows: readonly EventRow[]): SessionEvent | undefined {

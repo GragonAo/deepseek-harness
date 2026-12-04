@@ -8,14 +8,16 @@
  * on a configurable host address, and runs commands by POSTing to that server (ip+host).
  * The container is started lazily on the subject's first tool call and never
  * pays a pre-warmed cold-start it could not honor (a per-user container has no
- * user to warm at boot); its stable name means a non-graceful host shutdown
- * cannot orphan an older execution world (the next start clears the same-name
- * container first). Every bind-mount source is checked on the host first, because
+ * user to warm at boot); its stable name lets the next start adopt a running
+ * same-name container left by a non-graceful host shutdown, and clear only a
+ * stopped one. Every bind-mount source is checked on the host first, because
  * the container runtime creates a missing one as an empty directory instead of
  * failing. Idle containers exit by themselves after `idleTimeoutMs`: the
  * provider injects the budget and the container judges its own idleness, because
  * every request reaches the container while the host cache cannot see another
- * replica's use of the same sandbox. The provider likewise injects
+ * replica's use of the same sandbox. Discard and teardown therefore drop local
+ * handles only, and the startup sweep collects exited containers — the host never
+ * removes a running container. The provider likewise injects
  * `maxOutputBytes`, because the container holds a command's whole stream before
  * the host's subprocess capability can bound the result: the container keeps
  * draining past that bound, retains the tail of each stream, and marks the
@@ -274,12 +276,12 @@ export class DockerContainerRuntime extends ContainerRuntime {
         // 而这里没有别的行为依赖它的结果。
       })
       return async () => {
-        const names = new Set([...this.tenants.values()].map(runtime => runtime.name))
-        const settled = await Promise.allSettled([...this.starting.values()])
-        for (const result of settled) {
-          if (result.status === 'fulfilled') names.add(result.value.name)
-        }
-        await Promise.allSettled([...names].map(name => this.runCli(['rm', '-f', name])))
+        // 只清本进程的句柄，不删容器：容器是同一 daemon 上所有服务该 (租户, 用户) 的宿主副本
+        // 共用的资源，一个副本退出就删掉它，等于拆掉另一个副本正在做的事。空闲回收由容器自己
+        // 按 `idleTimeoutMs` 执行，已退出的残骸由下一次启动的收尸清掉。
+        // 先等进行中的启动收尾，免得它们在清空之后又写回一个句柄。
+        await Promise.allSettled([...this.starting.values()])
+        this.tenants.clear()
       }
     }, 'container-docker teardown')
   }
@@ -329,15 +331,16 @@ export class DockerContainerRuntime extends ContainerRuntime {
       // then dead and every later call fails the same way until the host restarts.
       // `client.exec` rejects only on a transport or protocol failure — a command's
       // own exit status travels in the result — so a rejection means the sandbox may
-      // be gone. Discard it and run the same request once against a fresh sandbox
-      // instead of surfacing an unreachable-container error to the subject.
+      // be gone. Discard the handle and run the same request once against a re-resolved
+      // sandbox (a running one is adopted) instead of surfacing an unreachable-container
+      // error to the subject.
       if (opts?.signal?.aborted === true) throw error
       this.discard(key)
       if (timeoutOf(transport.signal, TRANSPORT_TIMEOUT) !== undefined) {
         // An expired deadline is not a transport failure: the command may still
         // be running inside the container, so repeating it here would repeat its
-        // side effects. The discard above still leaves the next call on a fresh
-        // sandbox.
+        // side effects. The discard above still leaves the next call to re-resolve
+        // the sandbox.
         throw new Error(
           `container-docker: the tool-exec server of '${runtime.name}' did not answer within ${this.transportTimeoutMs}ms`,
         )
@@ -486,7 +489,7 @@ export class DockerContainerRuntime extends ContainerRuntime {
    * 句柄过了 `sandboxCacheTtlMs` 之后的处理：向运行时确认它一次，确认不了就重新冷启动。
    *
    * 这一步不重建容器——容器可能只是这个主体的句柄旧了，而它还在好好地跑着——所以只花一次
-   * `docker port`。容器真的不在了（被杀、被删、daemon 重启）时才走冷启动。
+   * `docker port`。读不到端口时才重新解析：还在跑就收养，已退出或不存在才重建。
    *
    * @param key - (租户, 用户) 作用域键。
    * @param cached - 已过期、仍待确认的句柄。
@@ -504,8 +507,9 @@ export class DockerContainerRuntime extends ContainerRuntime {
     if (port !== undefined) {
       return { name: cached.name, port, expiresAt: Date.now() + this.sandboxCacheTtlMs }
     }
-    // The handle is stale: drop it and its container, then start a replacement
-    // rather than keep dialing a port nothing publishes.
+    // The handle is stale: drop it and re-resolve rather than keep dialing a port
+    // nothing publishes. A still-running container is adopted; only a stopped or
+    // absent one is replaced.
     this.discard(key)
     return await this.startWithinDeadline(key, tenant, user)
   }
@@ -543,7 +547,7 @@ export class DockerContainerRuntime extends ContainerRuntime {
     } catch (error: unknown) {
       // A start that never finished must leave nothing cached for this subject:
       // the `starting` entry would hand every later exec the same unsettled
-      // promise, and `discard` drops the cached sandbox and its idle timer.
+      // promise, and `discard` drops the cached handle.
       this.starting.delete(key)
       this.discard(key)
       const timeout = timeoutOf(d.signal, START_TIMEOUT)
@@ -558,7 +562,8 @@ export class DockerContainerRuntime extends ContainerRuntime {
   }
 
   /**
-   * Start one subject's tool-exec container.
+   * Resolve one subject's tool-exec container: adopt a running same-name container,
+   * or start a replacement for a stopped or absent one.
    * @param tenant - the ambient tenant.
    * @param user - the ambient user.
    * @param signal - the enclosing start deadline, carried into every CLI call.
@@ -571,11 +576,20 @@ export class DockerContainerRuntime extends ContainerRuntime {
     const mounts = this.mounts(tenant, user)
     this.requireMountSources(mounts, tenant, user)
     // One stable, (tenant, user)-partitioned name, so at most one execution
-    // world exists per subject in a tenant at a time: clear any same-name
-    // container a non-graceful host shutdown left behind before starting
-    // (docker rm -f is a no-op when absent).
+    // world exists per subject in a tenant at a time. The container is shared by
+    // every host replica on this daemon serving that subject: a running same-name
+    // container is adopted, never removed — removing it would interrupt another
+    // replica's running exec. Only a stopped one is cleared before the replacement
+    // runs; an absent name runs directly.
     const name = this.containerName(tenant, user)
-    await this.runCli(['rm', '-f', name], signal)
+    const state = await this.containerState(name, signal)
+    if (state === 'running') {
+      const port = await this.readPublishedPort(name, signal)
+      const runtime: TenantRuntime = { name, port, expiresAt: Date.now() + this.sandboxCacheTtlMs }
+      await this.waitReady(runtime, signal)
+      return runtime
+    }
+    if (state === 'stopped') await this.runCli(['rm', '-f', name], signal)
     const args = [
       'run', '-d', '--name', name,
       // 与 container-k8s 给 Pod 打的是同一个标签：它声明「这个容器由本 provider 管理」，
@@ -740,6 +754,25 @@ export class DockerContainerRuntime extends ContainerRuntime {
     return args
   }
 
+  /**
+   * Read one same-name container's state from the daemon.
+   * @param name - the container's stable name.
+   * @param signal - the enclosing start deadline, carried into the CLI call.
+   * @returns `running` when the container is up, `stopped` when it exists but is not
+   *   running, `missing` when the daemon has no such container.
+   * @throws when the inspect fails for a reason other than the container's absence.
+   */
+  private async containerState(name: string, signal: AbortSignal): Promise<'running' | 'stopped' | 'missing'> {
+    const result = await this.runCli(['inspect', '--format', '{{.State.Running}}', name], signal)
+    if (result.exitCode !== 0) {
+      // docker/podman name an absent container in the error; any other failure is the
+      // daemon's own and must surface instead of guessing a state.
+      if (/no such (object|container)/i.test(result.stderr)) return 'missing'
+      throw new Error(`container-docker: cannot inspect '${name}' (exit ${result.exitCode}): ${result.stderr}`)
+    }
+    return result.stdout.trim() === 'true' ? 'running' : 'stopped'
+  }
+
   private async readPublishedPort(name: string, signal: AbortSignal): Promise<number> {
     const result = await this.runCli(['port', name, String(this.toolExecPort)], signal)
     if (result.exitCode !== 0) {
@@ -753,7 +786,7 @@ export class DockerContainerRuntime extends ContainerRuntime {
   }
 
   /**
-   * Wait until the started container's tool-exec server answers `POST /exec`.
+   * Wait until the started or adopted container's tool-exec server answers `POST /exec`.
    * `docker run -d` returns once the container process is created, which is
    * before its in-container Node server has bound the published port, so the
    * first exec after a cold start would otherwise race the bind.
@@ -783,21 +816,19 @@ export class DockerContainerRuntime extends ContainerRuntime {
   }
 
   /**
-   * Drop the cached sandbox for a subject and remove its container. A failed exec
-   * reaches here: the next `ensure` starts a replacement.
+   * Drop the cached sandbox handle for a subject — nothing else. A failed exec and a
+   * failed start reach here; the next `ensure` re-resolves (adopting a running container,
+   * replacing a stopped or absent one).
    *
-   * 空闲回收不在这里：一个沙箱有没有人用，只有沙箱自己看得见——每个请求都要到达容器，
+   * 不删容器：一个沙箱有没有人用，只有沙箱自己看得见——每个请求都要到达容器，
    * 而宿主的缓存只是「我上次拿到的那个地址」，多副本部署下它看不见别的副本正在用的沙箱，
-   * 按缓存计时就会删掉别人正在使唤的容器。容器各自按 `idleTimeoutMs` 自行退出
-   * （见 `tool-exec.ts` 的空闲 watchdog），这里只负责丢句柄与收尾。
+   * 主动删就会打断别人正在跑的执行。回收的唯一权威是容器各自按 `idleTimeoutMs` 自行退出
+   * （见 `tool-exec.ts` 的空闲 watchdog）加启动时收已退出的残骸。
    *
-   * @param key - the (tenant, user) scope key whose sandbox is being discarded.
+   * @param key - the (tenant, user) scope key whose sandbox handle is being discarded.
    */
   private discard(key: string): void {
-    const runtime = this.tenants.get(key)
-    if (runtime === undefined) return
     this.tenants.delete(key)
-    this.removeContainer(runtime.name)
   }
 
   /**
@@ -812,18 +843,6 @@ export class DockerContainerRuntime extends ContainerRuntime {
     const ids = listed.stdout.split('\n').map(line => line.trim()).filter(line => line !== '')
     if (ids.length === 0) return
     await this.runCli(['rm', '-f', ...ids])
-  }
-
-  /**
-   * Remove one container by name, bounded by `cliTimeoutMs`. The caller is not
-   * waiting on this: the next start clears the same name before it runs.
-   * @param name - the container's stable name.
-   */
-  private removeContainer(name: string): void {
-    void this.runCli(['rm', '-f', name]).catch(() => {
-      // The container is already gone or unreachable; the next start's clear
-      // covers both, and nothing else can act on this failure.
-    })
   }
 
   /**

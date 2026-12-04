@@ -272,4 +272,37 @@ describe('interruptedTurnClosers', () => {
     // No pending calls → no synthetic tool/result, just step/end + turn/end.
     expect(closers.map(e => e.type)).toEqual(['step/end', 'turn/end'])
   })
+
+  it('closes only the final turn of a long balanced history', () => {
+    // Every earlier turn is balanced and its calls answered; the crash tail is
+    // one open turn. Repair is decided by the suffix from the last boundary,
+    // so the long balanced prefix contributes nothing to the closers.
+    const events: SessionEvent[] = []
+    let seq = 0
+    for (let turn = 1; turn <= 500; turn += 1) {
+      events.push(userTurnStart(turn, seq++))
+      events.push({ type: 'turn/end', seq, time: seq, data: { turn, reason: { kind: 'completed' } } })
+      seq += 1
+    }
+    const openTurn = 501
+    events.push(userTurnStart(openTurn, seq++))
+    events.push({ type: 'step/start', seq, time: seq, data: { turn: openTurn, step: 1 } })
+    seq += 1
+    events.push({ type: 'assistant/message', seq, time: seq, data: {
+      turn: openTurn, step: 1,
+      message: createMessage({
+        role: 'assistant',
+        content: [{ type: 'tool-call', id: CallId('tail-call'), name: 'bash', arguments: '{}' }],
+        source: { kind: 'model', ...{ provider: 'mock', model: 'mock' } },
+      }),
+    } })
+    seq += 1
+
+    const closers = interruptedTurnClosers(events)
+    expect(closers.map(e => e.type)).toEqual(['tool/result', 'step/end', 'turn/end'])
+    expect(closers.map(e => e.seq)).toEqual([seq, seq + 1, seq + 2])
+    const result = closers[0]!
+    expect(result.type === 'tool/result' && result.data.message.source.callId).toBe('tail-call')
+    expect(result.type === 'tool/result' && result.data.turn).toBe(openTurn)
+  })
 })

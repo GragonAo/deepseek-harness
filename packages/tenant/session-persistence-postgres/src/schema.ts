@@ -100,6 +100,8 @@ export class PostgresSchema {
 
   /**
    * 建出共享索引表。每个租户分区的物化也会确保它，所以只走追加路径的部署不会多发一条。
+   *
+   * `session_index_updated` 按 (租户, 用户, updated_at DESC) 支撑会话列表的排序分页。
    */
   private async materializeIndex(): Promise<void> {
     await this.executor.query(`CREATE TABLE IF NOT EXISTS ${INDEX_TABLE} (
@@ -115,6 +117,7 @@ export class PostgresSchema {
       PRIMARY KEY (tenant_id, user_id, session_id)
     )`)
     await this.executor.query(`CREATE INDEX IF NOT EXISTS ${INDEX_TABLE}_user ON ${INDEX_TABLE} (user_id)`)
+    await this.executor.query(`CREATE INDEX IF NOT EXISTS ${INDEX_TABLE}_updated ON ${INDEX_TABLE} (tenant_id, user_id, updated_at DESC)`)
   }
 
   /**
@@ -139,6 +142,8 @@ export class PostgresSchema {
 
   /**
    * 建出一个租户分区：schema 本身、`session_meta` 与 `session_event`。
+   *
+   * `session_meta_user` 索引让按用户的列表与点查不必扫整个分区。
    * @param schema - 租户分区的 schema 名。
    */
   private async materializeSchema(schema: string): Promise<void> {
@@ -165,5 +170,6 @@ export class PostgresSchema {
       event jsonb NOT NULL,
       PRIMARY KEY (id, seq)
     )`)
+    await this.executor.query(`CREATE INDEX IF NOT EXISTS session_meta_user ON ${schema}.session_meta (user_id)`)
   }
 }

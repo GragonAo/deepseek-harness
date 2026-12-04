@@ -59,4 +59,30 @@ describe('resolving which preset a session ran', () => {
     // surface should invent a preset name for it.
     expect(resolveSessionPreset({ header: header(), events: [] })).toBeUndefined()
   })
+
+  it('resolves a blank-window switch ahead of a long started tail', () => {
+    // Selections are logged only while blank, so the answer sits in the prefix
+    // before the first turn; the started tail after it cannot change it.
+    const turnStart = {
+      type: 'turn/start', seq: 1, time: 1,
+      data: { turn: 1, trigger: { kind: 'message', source: { kind: 'user' } } },
+    } as SessionEvent
+    const tail: SessionEvent[] = []
+    for (let seq = 2; seq < 2000; seq += 1) {
+      tail.push({ type: 'turn/end', seq, time: seq, data: { turn: 1 } } as SessionEvent)
+    }
+    expect(resolveSessionPreset({ header: header('standard'), events: [selected('minimal', 0), turnStart, ...tail] }))
+      .toBe('minimal')
+  })
+
+  it('stops at the first turn: a selection after it is outside the blank window', () => {
+    // The sole writer refuses a started conversation, so a post-turn selection
+    // is not a fact this resolver answers for; the blank window owns every switch.
+    const turnStart = {
+      type: 'turn/start', seq: 0, time: 0,
+      data: { turn: 1, trigger: { kind: 'message', source: { kind: 'user' } } },
+    } as SessionEvent
+    expect(resolveSessionPreset({ header: header('standard'), events: [turnStart, selected('minimal', 1)] }))
+      .toBe('standard')
+  })
 })

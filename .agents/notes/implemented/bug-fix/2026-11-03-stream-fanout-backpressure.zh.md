@@ -19,7 +19,7 @@ Status: implemented
 
 ## Decision
 
-两个阶段的 SSE 响应体都改为按需求驱动（pull）。`pull` 每得到一个空闲队列位就向源索取恰好一帧（`ReadableStream` 默认只握有一个 chunk），因此停止读取的订阅者只会让源停住，而不会把它缓冲起来，两个阶段也就无法把各自的队列叠成一条无界流水线。消费方取消时仍在途中（in flight）的那一帧会被丢弃而不是入队（`detached`）；`cancel` 也不等待源的 `return()`：源可能正停在一条永远不会到来的帧上，真正结束 impl 迭代的是请求信号，而不是这个流。
+网关的 SSE 响应体按需求驱动（pull）。`pull` 每得到一个空闲队列位就向源索取恰好一帧（`ReadableStream` 默认只握有一个 chunk），因此停止读取的订阅者只会让源停住，而不会把它缓冲起来。消费方取消时仍在途中（in flight）的那一帧会被丢弃而不是入队（`detached`）；`cancel` 也不等待源的 `return()`：源可能正停在一条永远不会到来的帧上，真正结束 impl 迭代的是请求信号，而不是这个流。租户载体不再重写字节流：会话可见性在网关入队处裁决，载体原样透传响应体（见[共享 fan-out 与可见性下推](../architecture/2026-12-04-shared-fanout-visibility-pushdown.md)）。
 
 每条订阅的队列以 `MAX_BUFFERED_FRAMES`（20,000）帧为界。超过之后宿主就不再服务它：积压被释放、迭代器结束，SSE 响应体随之关闭。这与任何一次断流的恢复方式相同——客户端重新打开发流，拿到新的基线以及重放的审批与提问——而且这是唯一能把落后的读者错过的那些「可应答帧」重新放回用户面前的恢复方式。溢出会被记录到日志，使运维者能看到某个订阅者已经停止读取。
 
@@ -45,6 +45,6 @@ Status: implemented
 
 ## Testing
 
-`packages/host/apiproxy/tests/fetch-carrier.spec.ts` 与 `packages/tenant/agent-http/tests/agent-http.spec.ts` 直接钉住这个上界：源上有 200 帧可用而无人读取时，产出停在每阶段一个队列位之内（分别为 `<= 1` 与 `<= 2`），随取走的 chunk 跟随需求，并在取消时停止——另外还覆盖两条取消在途路径（在途的一帧、消费方离开后才失败的源），它们都以 `done` 结束，而不是让流复活。`packages/host/apiproxy/tests/frame-queue.spec.ts` 负责队列上界：帧按顺序到达直到队列结束，而超过 `MAX_BUFFERED_FRAMES` 一帧即结束订阅、释放积压（下一次拉取得到 `done`，而不是 2 万帧的回放），并把溢出报告一次。`packages/tenant/session-persistence-postgres/tests/store.spec.ts` 钉住写入形态：一次 flush 一条语句，450 个事件切成 `[200, 200, 50]`，每个 seq 都按顺序恰好落一次。
+`packages/host/apiproxy/tests/fetch-carrier.spec.ts` 直接钉住这个上界：源上有 200 帧可用而无人读取时，产出停在一个队列位之内（`<= 1`），随取走的 chunk 跟随需求，并在取消时停止——另外还覆盖两条取消在途路径（在途的一帧、消费方离开后才失败的源），它们都以 `done` 结束，而不是让流复活。`packages/host/apiproxy/tests/frame-queue.spec.ts` 负责队列上界：帧按顺序到达直到队列结束，而超过 `MAX_BUFFERED_FRAMES` 一帧即结束订阅、释放积压（下一次拉取得到 `done`，而不是 2 万帧的回放），并把溢出报告一次。`packages/tenant/session-persistence-postgres/tests/store.spec.ts` 钉住写入形态：一次 flush 一条语句，450 个事件切成 `[200, 200, 50]`，每个 seq 都按顺序恰好落一次。
 
 同一起事故的部署侧应对（探针阈值、启动预算、资源 requests）在租户宿主清单里，不在本仓的 packages 中。

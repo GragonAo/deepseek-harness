@@ -1,6 +1,6 @@
-# Cross-replica session event fan-out
+# Agent Note: Cross-replica session event fan-out
 
-Lifecycle: proposed. Sandbox ownership by lease (part B) has shipped; the host still cannot serve one session's stream from more than one replica, so `availability.replicas` stays at 1 in practice.
+Status: rejected — sticky single-owner routing chosen instead; the fan-out chain was built and then removed, see [sticky single-owner sessions, no cross-replica event fan-out](../../implemented/architecture/2026-12-04-sticky-single-owner-no-fanout.md)
 
 ## Problem
 
@@ -28,14 +28,8 @@ The stream then has one shape regardless of which replica runs the turn: replay 
 - **Cost is one connection per replica**, not one per subscriber: subscribers multiplex over the single channel and filter by session.
 - **Backpressure stays where it is.** `events.mux` already parks a slow subscriber; the new source must respect the same signal rather than buffering without bound.
 
-## Rollout
+## Alternatives considered
 
-1. Land publish-at-append and the subscription source behind a config flag (`multiReplicaStream`), default off, so single-replica deployments keep today's path and pay nothing.
-2. Turn it on in the test environment with two replicas; verify a turn started on replica A keeps streaming after A is deleted.
-3. Only then raise `availability.replicas` above 1 in any site values, together with `strategy: RollingUpdate` and the PDB that the chart already supports.
-
-## Rejected alternatives
-
-- **Sticky routing at the ingress instead of fan-out.** Keeps per-session affinity but does not survive a replica going away, which is the case that matters during a rollout; it would also need session-to-replica knowledge in the edge.
+- **Sticky routing at the ingress instead of fan-out.** Keeps per-session affinity but does not survive a replica going away, which is the case that matters during a rollout; it would also need session-to-replica knowledge at the edge. — This is the alternative the product ultimately chose: a running task stays on one replica and stops if it dies, accepting that a rollout interrupts in-flight turns in exchange for stability. The fan-out chain this note proposed was implemented and then removed.
 - **Redis pub/sub.** A second datastore for one channel, when Postgres is already on every replica and its `NOTIFY` semantics match the "hint, replay to fill gaps" contract.
 - **Streaming the session log file over HTTP between replicas.** Reintroduces a second source of truth for order and requires peer discovery, for no capability the log plus `NOTIFY` does not already give.

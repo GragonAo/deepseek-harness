@@ -340,6 +340,69 @@ describe('SessionPersistenceSqlite physical packing', () => {
     await store.close()
   })
 
+  it('point-reads a snapshot from the metadata row alone', async () => {
+    const path = await freshDbPath('dsh-sqlite-snapshot-')
+    const store = new SqliteStore({ path, journalMode: 'wal', busyTimeoutMs: DEFAULT_BUSY_TIMEOUT_MS })
+    const header = meta('snapshot')
+    await store.appendBatch(header, chunkLog(4), false)
+    const snapshot = await store.readStoredSnapshot(header.id)
+    expect(snapshot?.meta).toEqual(header)
+    expect(snapshot?.revision)
+      .toBe((await store.listSnapshots()).find(entry => entry.header.id === header.id)?.revision)
+    expect(await store.readStoredSnapshot(SessionId('absent-snapshot'))).toBeUndefined()
+
+    // The metadata row alone answers even with no event rows left.
+    const db = new DatabaseSync(path)
+    db.prepare(testSql('delete-session-events')).run(header.id)
+    db.close()
+    expect((await store.readStoredSnapshot(header.id))?.meta).toEqual(header)
+    expect((await store.loadStoredTail(header.id, 3))?.events).toEqual([])
+    await store.close()
+  })
+
+  it('reads the logical tail across packed rows with a bounded physical read', async () => {
+    const path = await freshDbPath('dsh-sqlite-tail-')
+    const store = new SqliteStore({ path, journalMode: 'wal', busyTimeoutMs: DEFAULT_BUSY_TIMEOUT_MS })
+    const header = meta('tail')
+    const events = chunkLog(100)
+    await store.appendBatch(header, events, false)
+    expect((await store.loadStoredTail(header.id, 5))?.events).toEqual(events.slice(-5))
+    expect((await store.loadStoredTail(header.id, 1))?.events).toEqual(events.slice(-1))
+    expect((await store.loadStoredTail(header.id, events.length + 10))?.events).toEqual(events)
+    expect(await store.loadStoredTail(SessionId('absent-tail'), 1)).toBeUndefined()
+    await store.close()
+  })
+
+  it('widens the tail window past a torn physical tail to keep the logical bound', async () => {
+    const path = await freshDbPath('dsh-sqlite-torn-tail-')
+    const store = new SqliteStore({ path, journalMode: 'wal', busyTimeoutMs: DEFAULT_BUSY_TIMEOUT_MS })
+    const header = meta('torn-tail')
+    await store.appendBatch(header, [
+      { type: 'turn/start', seq: 0, time: 1, data: { turn: 1 } },
+      { type: 'step/start', seq: 1, time: 2, data: { turn: 1, step: 1 } },
+    ], false)
+    const db = new DatabaseSync(path)
+    db.prepare(testSql('insert-corrupt-event'))
+      .run(header.id, 2, 'assistant/chunk', 99, '{not valid json', null)
+    db.close()
+    // The last two physical rows include the torn one; the window widens so
+    // the returned tail still holds two valid events.
+    expect((await store.loadStoredTail(header.id, 2))?.events.map(event => event.seq)).toEqual([0, 1])
+    await store.close()
+  })
+
+  it('bounds the returned suffix without changing the packed-row seek', async () => {
+    const path = await freshDbPath('dsh-sqlite-from-limit-')
+    const store = new SqliteStore({ path, journalMode: 'wal', busyTimeoutMs: DEFAULT_BUSY_TIMEOUT_MS })
+    const header = meta('from-limit')
+    const events = chunkLog(100)
+    await store.appendBatch(header, events, false)
+    expect((await store.loadStoredFrom(header.id, 50, undefined, 10))?.events).toEqual(events.slice(50, 60))
+    expect((await store.loadStoredFrom(header.id, 100, undefined, 10))?.events).toEqual(events.slice(100))
+    expect((await store.loadStoredFrom(header.id, events.length, undefined, 10))?.events).toEqual([])
+    await store.close()
+  })
+
   it('waits for a competing process within the configured busy timeout', async () => {
     const path = await freshDbPath('dsh-sqlite-busy-')
     const store = new SqliteStore({ path, journalMode: 'wal', busyTimeoutMs: 1_000 })

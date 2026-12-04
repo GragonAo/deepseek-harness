@@ -47,6 +47,7 @@ A root belongs to one encoding. Startup discovery and targeted lookup reject the
 - **Non-mutating inspection.** `inspect()` returns an immutable balanced logical view and may synthesize recovery closers in memory, without truncating an incomplete tail or changing the lightweight revision.
 - **Contiguous-seq.** `append` rejects a batch whose first `seq` does not continue the stored log, and rejects non-JSON-serializable `event.data` naming the offending event type.
 - **Lightweight revisions.** `listSnapshots(signal?)` identifies a log by its device, inode, size, and nanosecond timestamps, avoiding a full-log parse while changing after append, repair, replacement, or store changes. A full-prefix read requires the same identity before and after reading the bytes, and `readStoredRevision()` uses that identity to validate retained preparations without loading the log. Snapshot listing forwards the exact signal through artifact discovery and checks cancellation around every `stat`; because filesystem `stat` is not interruptible, cancellation waits for the active call to settle, then rejects without starting another.
+- **Sequential reads.** JSONL implements no seek hooks: `snapshot(id)` combines header discovery with the stat-derived revision, and `readTail(id, limit)` / `readFrom(id, fromSeq, signal?, limit?)` parse the stored prefix and slice — the bounds apply to the returned events, not the physical parse.
 
 ## Write path
 

@@ -99,7 +99,11 @@ export async function inspectApiRemoteSession(
   if (persistence === undefined) {
     throw new Error('session persistence is not configured (load a dsh-session-persistence backend)')
   }
-  const meta = (await persistence.list()).find(candidate => candidate.id === sessionId)
+  // Point lookup first: a single-row header read rather than a full catalog
+  // scan. A backend without the primitive falls back to the header list.
+  const meta = typeof persistence.snapshot === 'function'
+    ? (await persistence.snapshot(sessionId))?.header
+    : (await persistence.list()).find(candidate => candidate.id === sessionId)
   if (meta === undefined || meta.cwd === undefined) {
     throw new ApiRemoteSessionNotFound(`session "${sessionId}" not found`)
   }

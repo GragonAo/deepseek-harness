@@ -18,7 +18,12 @@
  * also scopes every surface that names a session: `session.list` /
  * `session.search` items, the session-scoped frames on the `events.mux` /
  * `events.host` streams, and each RPC method addressed by an existing
- * `sessionId`. A live owner this carrier observed decides on its own — this
+ * `sessionId`. Stream scoping is pushed down to the gateway: the carrier
+ * enters its ownership predicate through `runWithSessionVisibility` around the
+ * stream delegation, and the gateway drops frames of sessions the predicate
+ * refuses before queuing or serializing them — the carrier passes the byte
+ * stream through untouched. A live owner this carrier observed decides on its
+ * own — this
  * subject is admitted, another is answered `session-not-found`; an id no live
  * owner claims must appear in the ambient (tenant, user)'s durable records,
  * which `session-persistence-postgres` resolves inside that tenant's schema, so
@@ -44,12 +49,13 @@
  */
 
 import { Context, Service } from '@deepseek-ai/cordis'
-import { RpcId, toFetchHandler } from '@deepseek-ai/dsh-host-apiproxy'
+import { RpcId, runWithSessionVisibility, toFetchHandler } from '@deepseek-ai/dsh-host-apiproxy'
 import { clientRequestSchema } from '@deepseek-ai/dsh-host-apiproxy/api/rpc.schema'
 import { bridgeFetchRequest } from '@deepseek-ai/dsh-host-webserver'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import z from '@deepseek-ai/schemastery'
 import { ZodError } from 'zod'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import { TENANT_QUESTION_METHODS } from '@deepseek-ai/dsh-tenant-questions'
 import type { TenantQuestionMethod } from '@deepseek-ai/dsh-tenant-questions'
 import { swaggerRoutes } from './openapi-route.ts'
@@ -252,14 +258,15 @@ export class AgentHttp extends Service {
       }
     }
     // 业务失败装在 200 信封里返回，访问日志看不出来；把 logger 交给网关，它在产生答案处记一行。
-    const response = await toFetchHandler(this.ctx.apiProxy, this.ctx.logger).fetch(request)
-    const scopesStream = pathname === '/api/events.mux' || pathname === '/api/events.host'
-    if (request.method === 'GET' && scopesStream && response.body !== null) {
-      return new Response(
-        scopedSseBody(response.body, sessionId => this.owns(sessionId, tenant.id, user)),
-        { status: response.status, headers: response.headers },
+    // 会话可见性下推到网关订阅侧：本主体不拥有的会话帧在入队/序列化之前就被丢弃，
+    // 载体不再对字节流逐帧 parse/过滤/重编码（单用户网关没有这道裁剪，多租户载体必须有）。
+    const scopesStream = request.method === 'GET' && (pathname === '/api/events.mux' || pathname === '/api/events.host')
+    const response = scopesStream
+      ? await runWithSessionVisibility(
+        sessionId => this.owns(sessionId, tenant.id, user),
+        () => toFetchHandler(this.ctx.apiProxy, this.ctx.logger).fetch(request),
       )
-    }
+      : await toFetchHandler(this.ctx.apiProxy, this.ctx.logger).fetch(request)
     if (request.method === 'POST' && (pathname === '/api/session.list' || pathname === '/api/session.search')) {
       return await this.scopeSessionChannel(response, tenant.id, user)
     }
@@ -369,6 +376,10 @@ export class AgentHttp extends Service {
     if (owner !== undefined) return owner.tenant === String(tenantId) && owner.user === user
     const persistence = this.ctx.get('sessionPersistence')
     if (persistence === undefined) return false
+    // Point lookup: one indexed row rather than the whole catalog per cold RPC.
+    if (typeof persistence.snapshot === 'function') {
+      return (await persistence.snapshot(SessionId(sessionId))) !== undefined
+    }
     const headers = await persistence.list()
     return headers.some(header => String(header.id) === sessionId)
   }
@@ -405,6 +416,6 @@ export class AgentHttp extends Service {
  * @param body - the replacement JSON value.
  * @returns a fresh response with an unread body.
  */
-import { addressedSession, badRequest, headerRecord, INVALID_REQUEST_RPC_ID, jsonError, reconstruct, scopedSseBody, sessionNotFound } from './wire.ts'
+import { addressedSession, badRequest, headerRecord, INVALID_REQUEST_RPC_ID, jsonError, reconstruct, sessionNotFound } from './wire.ts'
 
 export default AgentHttp

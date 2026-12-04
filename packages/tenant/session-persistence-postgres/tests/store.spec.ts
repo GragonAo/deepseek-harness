@@ -175,6 +175,102 @@ describe('PostgresSessionStore', () => {
     await expect(scoped(tenant('acme'), 'user-1', () => store.loadStored('s1' as SessionId))).rejects.toThrow(/disagrees/)
   })
 
+  it('point-reads one metadata row for a snapshot without selecting event rows', async () => {
+    const executor = new RecordingExecutor()
+      .on('session_meta WHERE id', () => [{
+        id: 's1',
+        user_id: 'user-1',
+        tenant_id: 'acme',
+        version: 0,
+        created_at: 42,
+        cwd: '/work',
+        revision: 3,
+      }])
+    const store = new PostgresSessionStore(executor)
+    const result = await scoped(tenant('acme'), 'user-1', () => store.readStoredSnapshot('s1' as SessionId))
+    expect(result?.meta.cwd).toBe('/work')
+    expect(result?.revision).toBe(`${tenantPartitionName(TenantId('acme'))}:s1:3`)
+    const query = executor.calls.find(call => call.text.includes('SELECT') && call.text.includes('session_meta WHERE id'))
+    expect(query?.text).toContain('revision')
+    expect(query?.values).toEqual(['s1', 'user-1'])
+    // A point read never touches the event table.
+    expect(executor.calls.some(call => call.text.includes('SELECT') && call.text.includes('session_event'))).toBe(false)
+  })
+
+  it('answers an absent snapshot as undefined', async () => {
+    const store = new PostgresSessionStore(new RecordingExecutor())
+    await expect(scoped(tenant('acme'), 'user-1', () => store.readStoredSnapshot('absent' as SessionId)))
+      .resolves.toBeUndefined()
+  })
+
+  it('reads the physical tail DESC with LIMIT and returns events in ascending seq order', async () => {
+    const executor = new RecordingExecutor()
+      .on('session_meta WHERE id', () => [{
+        id: 's1',
+        user_id: 'user-1',
+        tenant_id: 'acme',
+        version: 0,
+        created_at: 42,
+        revision: 3,
+      }])
+      // The executor answers in the order SQL returns: newest seq first.
+      .on('session_event WHERE id', () => [{ event: ev(5) }, { event: ev(4) }, { event: ev(3) }])
+    const store = new PostgresSessionStore(executor)
+    const result = await scoped(tenant('acme'), 'user-1', () => store.loadStoredTail('s1' as SessionId, 3))
+    expect(result?.events.map(event => event.seq)).toEqual([3, 4, 5])
+    const query = executor.calls.find(call => call.text.includes('SELECT event'))
+    expect(query?.text).toContain('ORDER BY seq DESC LIMIT $3')
+    expect(query?.values).toEqual(['s1', 'user-1', 3])
+  })
+
+  it('answers an absent tail as undefined', async () => {
+    const store = new PostgresSessionStore(new RecordingExecutor())
+    await expect(scoped(tenant('acme'), 'user-1', () => store.loadStoredTail('absent' as SessionId, 3)))
+      .resolves.toBeUndefined()
+  })
+
+  it('bounds the suffix read with LIMIT only when a limit is given', async () => {
+    const metaRow = () => [{
+      id: 's1',
+      user_id: 'user-1',
+      tenant_id: 'acme',
+      version: 0,
+      created_at: 42,
+      revision: 3,
+    }]
+    const bounded = new RecordingExecutor()
+      .on('session_meta WHERE id', metaRow)
+      .on('session_event WHERE id', () => [{ event: ev(2) }, { event: ev(3) }])
+    const boundedStore = new PostgresSessionStore(bounded)
+    const result = await scoped(tenant('acme'), 'user-1', () => boundedStore.loadStoredFrom('s1' as SessionId, 2, undefined, 5))
+    expect(result?.events.map(event => event.seq)).toEqual([2, 3])
+    const boundedQuery = bounded.calls.find(call => call.text.includes('SELECT event'))
+    expect(boundedQuery?.text).toContain('AND seq >= $3 ORDER BY seq LIMIT $4')
+    expect(boundedQuery?.values).toEqual(['s1', 'user-1', 2, 5])
+
+    const unbounded = new RecordingExecutor()
+      .on('session_meta WHERE id', metaRow)
+      .on('session_event WHERE id', () => [{ event: ev(2) }])
+    const unboundedStore = new PostgresSessionStore(unbounded)
+    await scoped(tenant('acme'), 'user-1', () => unboundedStore.loadStoredFrom('s1' as SessionId, 2))
+    const unboundedQuery = unbounded.calls.find(call => call.text.includes('SELECT event'))
+    expect(unboundedQuery?.text).not.toContain('LIMIT')
+    expect(unboundedQuery?.values).toEqual(['s1', 'user-1', 2])
+  })
+
+  it('materializes the user and updated-at indexes alongside the tables', async () => {
+    const executor = new RecordingExecutor()
+    const store = new PostgresSessionStore(executor)
+    const schema = tenantPartitionName(TenantId('acme'))
+    await scoped(tenant('acme'), 'user-1', () => store.list())
+    expect(executor.calls).toContainEqual({
+      text: `CREATE INDEX IF NOT EXISTS session_meta_user ON ${schema}.session_meta (user_id)`,
+    })
+    expect(executor.calls).toContainEqual({
+      text: 'CREATE INDEX IF NOT EXISTS session_index_updated ON session_index (tenant_id, user_id, updated_at DESC)',
+    })
+  })
+
   it('routes commitRepair closers to the bound (tenant, user) schema', async () => {
     const executor = new RecordingExecutor()
     const store = new PostgresSessionStore(executor)

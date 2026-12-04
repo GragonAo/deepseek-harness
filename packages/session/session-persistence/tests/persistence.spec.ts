@@ -123,9 +123,12 @@ class MemoryPersistence extends SessionPersistence implements PersistenceBackend
       .then(loaded => ({ meta: loaded.meta, events: [...loaded.events] }))
   }
 
-  readFrom(id: SessionId, fromSeq: number, signal?: AbortSignal): Promise<{ meta: SessionHeader; events: SessionEvent[] }> {
-    return this.coordinator.readFrom(id, fromSeq, signal)
+  readFrom(id: SessionId, fromSeq: number, signal?: AbortSignal, limit?: number): Promise<{ meta: SessionHeader; events: SessionEvent[] }> {
+    return this.coordinator.readFrom(id, fromSeq, signal, limit)
   }
+
+  // snapshot/readTail stay inherited: the memory vehicle also covers the
+  // abstract service's default implementations over listSnapshots/readFrom.
 
   // --- PersistenceBackend hooks (the Map storage primitives) ---
 

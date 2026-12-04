@@ -212,7 +212,7 @@ function harness(overrides: Partial<Config> = {}, cluster = new FakeCluster()) {
   const client = new FakeClient()
   const ctx = new Context()
   const rt = new K8sContainerRuntime(ctx, config(overrides), cluster, client)
-  return { rt, cluster, client, logs: captureLogs(ctx) }
+  return { rt, cluster, client, ctx, logs: captureLogs(ctx) }
 }
 
 /** 一条被记下来的日志：格式串与它收到的参数分开留着，断言因此能钉住两句各自的内容。 */
@@ -321,17 +321,17 @@ describe('跨 host 实例的沙箱归属', () => {
     expect(cluster.deletes()).toBe(0)
   }, 30000)
 
-  it('replaces a sandbox built from a different spec instead of refusing to serve', async () => {
+  it('adopts a running sandbox built from a different spec, warning instead of replacing it', async () => {
     const cluster = new FakeCluster()
     cluster.pod = { spec: '{"kind":"Pod"}', phase: 'Running', ready: true, podIP: '10.0.0.9' }
-    // 滚动升级换了镜像、挂载或环境之后，新实例算出的指纹与线上沙箱记录的必然不同。拒绝服务会让
-    // 升级瞬间把正在跑的每个案件都变成「执行层不存在」，所以按当前 spec 重建，并把旧指纹记进日志。
+    // 滚动升级换了镜像、挂载或环境之后，新实例算出的指纹与线上沙箱记录的必然不同。
+    // 运行中的沙箱可能正被别的副本使用：一律收养，保留旧 spec 直到它空闲退出，只记 warning。
     const { rt, logs } = harness({}, cluster)
     await expect(execOnce(rt)).resolves.toMatchObject({ exitCode: 0 })
-    expect(cluster.deletes()).toBeGreaterThanOrEqual(1)
-    expect(cluster.creates()).toBe(1)
+    expect(cluster.deletes()).toBe(0)
+    expect(cluster.creates()).toBe(0)
     expect(logs.warns.map(entry => entry.format)).toContain(
-      'container-k8s: replacing sandbox %s for tenant %s subject %s: it was created from a different spec (recorded %s, local %s)',
+      'container-k8s: keeping running sandbox %s for tenant %s subject %s: its recorded spec %s differs from the local %s; it keeps the old spec until it exits idle, and the next start builds the current spec',
     )
   }, 30000)
 
@@ -564,21 +564,22 @@ describe('沙箱生命周期', () => {
     expect(envOf(cluster.specs[0] as string).DSH_TOOL_EXEC_MAX_OUTPUT_BYTES).toBe('67108864')
   }, 30000)
 
-  it('deletes a sandbox that never becomes ready within the start deadline', async () => {
+  it('fails a start whose sandbox never becomes ready, without deleting the Pod', async () => {
     const { rt, cluster } = harness({ startTimeoutMs: 40, statusPollMs: 5 })
     cluster.createPhase = 'Pending'
     cluster.createReady = false
     await expect(execOnce(rt)).rejects.toThrow(/did not finish within 40ms/)
-    // 删除发生在启动失败之后，可能比报错晚一拍：等它落地。
     await settle(40)
-    // 起不来的沙箱对任何实例都不可用：留着它只会永久占住这个 (租户, 用户)，每次重试都重新收养
-    // 同一个坏掉的 Pod；裸 Pod 没有控制器，不删就没有任何东西会收走它。
-    expect(cluster.deletes()).toBe(1)
-    expect(cluster.pod).toBeNull()
-    cluster.createPhase = 'Running'
-    cluster.createReady = true
-    await execOnce(rt)
-    expect(cluster.creates()).toBe(2)
+    // 就绪失败不删共享 Pod：它可能正被别的副本使用，也可能只是这一次的观测窗口不够。
+    // 永不就绪的 Pod 留到进入终态被 reconcile/启动收尸清掉；卡 Pending 的坏 Pod 由运维介入。
+    expect(cluster.deletes()).toBe(0)
+    expect(cluster.pod).not.toBeNull()
+    // 下一次 ensure 重新收养同一个 Pod 再探：它一旦能服务（这里模拟运维修好，阶段转 Running）
+    // 就直接被用上，不需要重建。
+    cluster.pod!.phase = 'Running'
+    cluster.pod!.ready = true
+    await expect(execOnce(rt)).resolves.toMatchObject({ exitCode: 0 })
+    expect(cluster.creates()).toBe(1)
   }, 30000)
 
   it('fails a start that outlives startTimeoutMs and cold-starts the next exec', async () => {
@@ -592,16 +593,26 @@ describe('沙箱生命周期', () => {
     expect(cluster.creates()).toBe(1)
   }, 30000)
 
-  it('discards a sandbox whose tool-exec server stopped answering and retries once on a fresh one', async () => {
+  it('drops only the handle when the tool-exec server stops answering, and re-adopts the running sandbox on retry', async () => {
     const { rt, cluster, client } = harness()
     await execOnce(rt)
     client.failures = 1
     await execOnce(rt)
-    // 传输失败意味着那个沙箱可能已经不在了（被驱逐、沙箱自己的空闲回收退出、host 重启）：
-    // 丢掉它，在新沙箱上把同一条请求跑完，而不是把「沙箱不可达」抛给主体。
-    expect(cluster.deletes()).toBe(1)
-    expect(cluster.creates()).toBe(2)
+    // 传输失败意味着缓存的地址可能死了，但 Pod 可能还在跑（别的副本正在用它）：
+    // 只丢句柄，重新解析时收养运行中的沙箱，把同一条请求跑完，绝不删共享 Pod。
+    expect(cluster.deletes()).toBe(0)
+    expect(cluster.creates()).toBe(1)
     expect(client.commands().at(-1)?.argv).toEqual(['echo', 'hi'])
+  }, 30000)
+
+  it('dispose drops local handles without deleting the shared Pod', async () => {
+    const { rt, cluster, ctx } = harness()
+    await execOnce(rt)
+    await ctx.fiber.dispose()
+    // 宿主退出只丢句柄：裸 Pod 是所有服务同一 (租户, 用户) 的副本共用的资源，
+    // 回收权威是沙箱自己的空闲 watchdog 加下一次启动的收尸。
+    expect(cluster.deletes()).toBe(0)
+    expect(cluster.pod).not.toBeNull()
   }, 30000)
 
   it('names the errno behind an unanswered readiness probe, not just "fetch failed"', async () => {

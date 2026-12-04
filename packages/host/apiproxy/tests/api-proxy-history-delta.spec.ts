@@ -158,6 +158,39 @@ describe('session.history delta', () => {
     expect(response.result.value.events.map(entry => entry.event.seq)).toEqual(log.events.map(event => event.seq))
     expect(response.result.value.hasMore).toBe(false)
   })
+
+  it('cuts a long log at the watermark without walking the prefix', async () => {
+    // A long task's recovery read: the watermark sits near the tail of a large
+    // log, and the answer is exactly the suffix after it.
+    const api = await hostOf(transcript(10_000))
+
+    const response = await api.sessions.history(request({ sessionId: sid('session-delta'), afterSeq: 9_990 }))
+    expect(response.result.ok).toBe(true)
+    if (!response.result.ok) return
+
+    expect(response.result.value.events.map(entry => entry.event.seq))
+      .toEqual([9_991, 9_992, 9_993, 9_994, 9_995, 9_996, 9_997, 9_998, 9_999])
+    expect(response.result.value.hasMore).toBe(false)
+  })
+
+  it('pages a long log from the tail back to a message boundary', async () => {
+    const api = await hostOf(transcript(10_000))
+
+    const response = await api.sessions.history(request({
+      sessionId: sid('session-delta'),
+      beforeSeq: 9_990,
+      maxMessages: 2,
+    }))
+    expect(response.result.ok).toBe(true)
+    if (!response.result.ok) return
+
+    // Two append-origin messages back from the cut: user/message 9989 and
+    // user/message 9987 open the page; the turn/start between them stays in range.
+    const seqs = response.result.value.events.map(entry => entry.event.seq)
+    expect(seqs[0]).toBe(9_987)
+    expect(seqs[seqs.length - 1]).toBe(9_989)
+    expect(response.result.value.hasMore).toBe(true)
+  })
 })
 
 describe('sessionHistoryRequestSchema', () => {

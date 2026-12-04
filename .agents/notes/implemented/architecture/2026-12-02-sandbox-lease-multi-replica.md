@@ -1,6 +1,6 @@
 # Sandbox ownership by lease, for multi-replica tenant hosts
 
-Status: implemented (part B). Event-bus fan-out (part D) is still pending; the host remains single-replica until both land.
+Status: implemented (part B). The event-bus fan-out (part D) was built and then removed in favor of sticky single-owner routing; see [sticky single-owner sessions, no cross-replica event fan-out](2026-12-04-sticky-single-owner-no-fanout.md).
 
 ## Problem
 
@@ -29,7 +29,7 @@ The first implementation derived the tenants to reconcile from the Pod list alon
 
 ## What this does not solve
 
-Session event streams are still pinned to the replica that serves the connection: `events.mux` has no cross-replica fan-out, so a client that reconnects to a different replica cannot resume a running turn. Multi-replica serving needs the event bus (part D). The chart's `availability.replicas` is therefore still limited to 1 in practice, even though the provider now supports more.
+Session event streams are pinned to the replica that produces them: `events.mux` serves only in-process sessions, and a client reaches its session's owner through the relay's sticky `hash(sessionId) % replicas` routing. A running turn is not continued on another replica; if the owner dies the turn stops and the next prompt cold-resumes the durable log. The cross-replica fan-out that would have served a running turn from a non-owner was removed by that decision, so the chart's `availability.replicas` scales serving capacity without migrating in-flight turns.
 
 ## Rejected alternatives
 

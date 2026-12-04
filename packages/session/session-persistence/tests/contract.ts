@@ -291,6 +291,10 @@ export function runPersistenceContract(name: string, make: () => Promise<Contrac
           .rejects.toBe(reason)
         await expect(persistence.readFrom(SessionId('cancelled-read-from'), 0, controller.signal))
           .rejects.toBe(reason)
+        await expect(persistence.readTail(SessionId('cancelled-read-tail'), 1, controller.signal))
+          .rejects.toBe(reason)
+        await expect(persistence.snapshot(SessionId('cancelled-snapshot'), controller.signal))
+          .rejects.toBe(reason)
       } finally {
         await dispose()
       }
@@ -326,6 +330,98 @@ export function runPersistenceContract(name: string, make: () => Promise<Contrac
         await expect(persistence.readFrom(SessionId('absent-read-from'), 0)).rejects.toThrow('not found')
         await expect(persistence.readFrom(m.id, -1)).rejects.toThrow('non-negative safe integer')
         await expect(persistence.readFrom(m.id, 1.5)).rejects.toThrow('non-negative safe integer')
+      } finally {
+        await dispose()
+      }
+    })
+
+    it('readFrom bounds the returned suffix to limit events without mutating the log', async () => {
+      const { persistence, dispose } = await make()
+      try {
+        const m = meta('read-from-limit', '/work')
+        const log = oneTurnLog()
+        await persistence.create(m)
+        await persistence.append(m.id, log)
+
+        const bounded = await persistence.readFrom(m.id, 2, undefined, 3)
+        expect(bounded.meta).toMatchObject({ id: m.id, cwd: '/work' })
+        expect(bounded.events).toEqual(log.slice(2, 5))
+
+        expect((await persistence.readFrom(m.id, 0, undefined, 2)).events).toEqual(log.slice(0, 2))
+        // A limit at or beyond the suffix length returns the whole suffix.
+        expect((await persistence.readFrom(m.id, 4, undefined, 100)).events).toEqual(log.slice(4))
+        // At/past the stored end the suffix stays empty, never an error.
+        expect((await persistence.readFrom(m.id, log.length, undefined, 5)).events).toEqual([])
+
+        await expect(persistence.readFrom(m.id, 0, undefined, 0)).rejects.toThrow('positive safe integer')
+        await expect(persistence.readFrom(m.id, 0, undefined, -1)).rejects.toThrow('positive safe integer')
+        await expect(persistence.readFrom(m.id, 0, undefined, 1.5)).rejects.toThrow('positive safe integer')
+      } finally {
+        await dispose()
+      }
+    })
+
+    it('readTail returns the last limit stored events in ascending seq order, without mutating the log', async () => {
+      const { persistence, dispose } = await make()
+      try {
+        const m = meta('read-tail', '/work')
+        const log = oneTurnLog()
+        await persistence.create(m)
+        await persistence.append(m.id, log)
+
+        const tail = await persistence.readTail(m.id, 3)
+        expect(tail.meta).toMatchObject({ id: m.id, cwd: '/work' })
+        expect(tail.events).toEqual(log.slice(3))
+        expect(tail.events.map(event => event.seq)).toEqual([3, 4, 5])
+
+        expect((await persistence.readTail(m.id, 1)).events).toEqual(log.slice(5))
+        // A limit at or beyond the stored length returns the whole log.
+        expect((await persistence.readTail(m.id, log.length)).events).toEqual(log)
+        expect((await persistence.readTail(m.id, log.length + 100)).events).toEqual(log)
+
+        // Non-mutating: an interrupted-turn log is served as stored, no closers.
+        await persistence.append(m.id, [
+          { type: 'turn/start', seq: 6, time: 7, data: { turn: 2 } },
+        ])
+        expect((await persistence.readTail(m.id, 1)).events.map(event => event.type)).toEqual(['turn/start'])
+
+        await expect(persistence.readTail(SessionId('absent-read-tail'), 1)).rejects.toThrow('not found')
+        await expect(persistence.readTail(m.id, 0)).rejects.toBeInstanceOf(TypeError)
+        await expect(persistence.readTail(m.id, 0)).rejects.toThrow('positive safe integer')
+        await expect(persistence.readTail(m.id, -1)).rejects.toThrow('positive safe integer')
+        await expect(persistence.readTail(m.id, 1.5)).rejects.toThrow('positive safe integer')
+      } finally {
+        await dispose()
+      }
+    })
+
+    it('snapshot point-reads the same header and revision that listSnapshots reports', async () => {
+      const { persistence, dispose } = await make()
+      try {
+        const m = meta('snapshot-point', '/work')
+        await persistence.create(m)
+        await persistence.append(m.id, oneTurnLog())
+
+        const listed = (await persistence.listSnapshots()).find(entry => entry.header.id === m.id)
+        const point = await persistence.snapshot(m.id)
+        expect(point).toBeDefined()
+        expect(point?.header).toEqual(listed?.header)
+        expect(point?.revision).toBe(listed?.revision)
+
+        // The point read observes the same revision change an append causes.
+        await persistence.append(m.id, [
+          { type: 'turn/start', seq: 6, time: 7, data: { turn: 2 } },
+        ])
+        const changed = await persistence.snapshot(m.id)
+        expect(changed?.revision).not.toBe(point?.revision)
+        expect(changed?.revision).toBe(
+          (await persistence.listSnapshots()).find(entry => entry.header.id === m.id)?.revision,
+        )
+
+        // Absent ids answer undefined, including a created-but-never-appended id.
+        await expect(persistence.snapshot(SessionId('absent-snapshot'))).resolves.toBeUndefined()
+        await persistence.create(meta('snapshot-empty'))
+        await expect(persistence.snapshot(SessionId('snapshot-empty'))).resolves.toBeUndefined()
       } finally {
         await dispose()
       }

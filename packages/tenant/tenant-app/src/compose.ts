@@ -336,7 +336,14 @@ function staticMounts(config: TenantAppConfig): readonly StaticMount[] {
     },
     {
       id: 'session-persistence-postgres',
-      mount: async ctx => ctx.plugin(PostgresSessionPersistence, { connectionString: config.database.connectionString }),
+      // 冷会话准备缓存取 32 而不是默认的 5：长任务宿主同时活跃/被翻阅的会话远多于 5，
+      // 默认值下历史读与 resume 反复全量重读同一批长日志（缓存每批写入即失效，
+      // 容量再小就是每次冷读都全量读）。32 覆盖一个案件同时打开的会话量级，
+      // 每条缓存是一个完整冷会话快照，内存代价由宿主堆上限约束。
+      mount: async ctx => ctx.plugin(PostgresSessionPersistence, {
+        connectionString: config.database.connectionString,
+        preparedSessionCacheSize: 32,
+      }),
     },
     { id: 'subprocess-container', mount: async ctx => ctx.plugin(ContainerSubprocessRuntime) },
     { id: 'fs-container', mount: async ctx => ctx.plugin(ContainerFileSystem) },

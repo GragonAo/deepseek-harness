@@ -34,18 +34,43 @@ function scoped<T>(t: Tenant, user: string, fn: () => T): T {
   return runWithTenant(t, () => runWithUser(UserId(user), fn))
 }
 
+/**
+ * A container CLI double over an in-memory daemon: `run` records a running
+ * container under its stable name, `inspect` reports that state, `rm` forgets
+ * it, and `port` answers the published loopback port. Tests read the recorded
+ * calls and the container states to pin which lifecycle actions the provider took.
+ */
 class FakeRunner implements DockerRunner {
   readonly calls: string[][] = []
+  /** Container state by stable name, modelling the daemon's own record. */
+  readonly containers = new Map<string, 'running' | 'exited'>()
   async run(args: readonly string[], _opts?: { stdin?: string; signal?: AbortSignal }): Promise<ContainerCommandResult> {
     this.calls.push([...args])
     if (args[0] === 'run') {
       const nameIndex = args.indexOf('--name')
-      return { exitCode: 0, stdout: args[nameIndex + 1] ?? 'missing', stderr: '' }
+      const name = args[nameIndex + 1] ?? 'missing'
+      this.containers.set(name, 'running')
+      return { exitCode: 0, stdout: name, stderr: '' }
+    }
+    if (args[0] === 'inspect') {
+      const name = args[args.length - 1] ?? ''
+      const state = this.containers.get(name)
+      if (state === undefined) return { exitCode: 1, stdout: '', stderr: `Error: No such object: ${name}` }
+      return { exitCode: 0, stdout: state === 'running' ? 'true' : 'false', stderr: '' }
+    }
+    if (args[0] === 'rm') {
+      for (const name of args.slice(2)) this.containers.delete(name)
+      return { exitCode: 0, stdout: '', stderr: '' }
     }
     if (args[0] === 'port') {
       return { exitCode: 0, stdout: '127.0.0.1:43210', stderr: '' }
     }
     return { exitCode: 0, stdout: '', stderr: '' }
+  }
+
+  /** Model the container's own idle watchdog exiting: the name stays, the state turns exited. */
+  exit(name: string): void {
+    this.containers.set(name, 'exited')
   }
 }
 
@@ -386,7 +411,7 @@ describe('DockerContainerRuntime', () => {
     expect(runCall).not.toContain('/global')
   })
 
-  it('replaces a sandbox whose exec fails and retries the request once', async () => {
+  it('drops only the handle when an exec transport fails, and re-adopts the running container on retry', async () => {
     const runner = new FakeRunner()
     let failed = false
     const client: ToolExecClient = {
@@ -401,8 +426,51 @@ describe('DockerContainerRuntime', () => {
     const runtime = mount(runner, client)
     const result = await scoped(tenant('acme'), 'user-1', () => runtime.exec('echo', ['hi']))
     expect(result.stdout).toBe('ok')
+    // 传输失败只丢句柄：容器还在跑，重试重新解析并收养它——主动删会打断同一 daemon 上
+    // 另一个副本可能正在跑的执行。
+    expect(runner.calls.filter(c => c[0] === 'run')).toHaveLength(1)
+    expect(runner.calls.some(c => c[0] === 'rm')).toBe(false)
+    expect([...runner.containers.values()]).toEqual(['running'])
+  })
+
+  it('adopts a running same-name container started by another host process', async () => {
+    const runner = new FakeRunner()
+    const first = mount(runner, new FakeClient())
+    await scoped(tenant('acme'), 'user-1', () => first.exec('a', []))
+    // 同一 daemon 上的第二个宿主进程：运行中的同名容器是共享沙箱，收养而不是清除再启动。
+    const second = mount(runner, new FakeClient())
+    await scoped(tenant('acme'), 'user-1', () => second.exec('b', []))
+    expect(runner.calls.filter(c => c[0] === 'run')).toHaveLength(1)
+    expect(runner.calls.some(c => c[0] === 'rm')).toBe(false)
+  })
+
+  it('clears a stopped same-name container before starting its replacement', async () => {
+    const runner = new FakeRunner()
+    const first = mount(runner, new FakeClient())
+    await scoped(tenant('acme'), 'user-1', () => first.exec('a', []))
+    const runCall = runner.calls.find(c => c[0] === 'run')!
+    const name = runCall[runCall.indexOf('--name') + 1]!
+    // 容器自己的空闲 watchdog 退出后留下已退出的同名残骸：下一次启动清掉它再重建。
+    runner.exit(name)
+    const second = mount(runner, new FakeClient())
+    await scoped(tenant('acme'), 'user-1', () => second.exec('b', []))
+    expect(runner.calls.filter(c => c[0] === 'rm')).toEqual([['rm', '-f', name]])
     expect(runner.calls.filter(c => c[0] === 'run')).toHaveLength(2)
-    expect(runner.calls.some(c => c[0] === 'rm' && c[1] === '-f')).toBe(true)
+  })
+
+  it('dispose drops local handles without removing running containers', async () => {
+    const runner = new FakeRunner()
+    const ctx = new Context()
+    const runtime = new DockerContainerRuntime(ctx, { runtime: 'docker' }, runner, new FakeClient(), presentProbe)
+    await scoped(tenant('acme'), 'user-1', () => runtime.exec('a', []))
+    const runCall = runner.calls.find(c => c[0] === 'run')!
+    const name = runCall[runCall.indexOf('--name') + 1]!
+    const before = runner.calls.length
+    await ctx.fiber.dispose()
+    // 宿主退出只丢句柄：运行中的容器可能正被同一 daemon 上的另一个副本使用，
+    // 回收权威是容器自己的空闲 watchdog 加下一次启动的收尸。
+    expect(runner.calls.slice(before).some(c => c[0] === 'rm')).toBe(false)
+    expect(runner.containers.get(name)).toBe('running')
   })
 
   it('does not replace the sandbox when the caller aborted the exec', async () => {

@@ -15,6 +15,7 @@ import InvariantRegistry from '@deepseek-ai/dsh-invariants'
 import TenantQuestionService from '@deepseek-ai/dsh-tenant-questions'
 import * as TenantQuestionInvariant from '@deepseek-ai/dsh-tenant-questions/invariant'
 import AgentHttp from '../src/index.ts'
+import { currentSessionVisibility } from '@deepseek-ai/dsh-host-apiproxy'
 
 const SECRET = new TextEncoder().encode('test-secret')
 const ISSUER = 'agent-http-test'
@@ -42,8 +43,10 @@ async function issueToken(tenantId: string | undefined, subject = 'user-1'): Pro
 /**
  * Minimal gateway doubling the shared `ctx.apiProxy`. `session.list`/`search`
  * answer the served items verbatim (a naive single-user gateway leaks every
- * in-process session); `events.mux` replays the supplied frames. Both are the
- * surfaces the tenant carrier must scope.
+ * in-process session); `events.mux`/`events.host` replay the supplied frames
+ * under the ambient session visibility, exactly the real gateway's contract:
+ * the carrier enters its ownership predicate around the stream call, and the
+ * gateway delivers only the frames that predicate admits.
  */
 class FakeGateway extends Service {
   readonly tenantSeen: Array<string | undefined> = []
@@ -84,20 +87,31 @@ class FakeGateway extends Service {
   }
 
   events = {
-    mux: (_request: unknown, _signal: AbortSignal) => this.muxStream(),
-    host: (_request: unknown, _signal: AbortSignal) => this.hostStream(),
+    // Capture at open time, exactly the real gateway's contract: the predicate
+    // belongs to the subscription, not to whoever pulls the body later.
+    mux: (_request: unknown, _signal: AbortSignal) => this.muxStream(currentSessionVisibility()),
+    host: (_request: unknown, _signal: AbortSignal) => this.hostStream(currentSessionVisibility()),
   }
 
-  private async * muxStream(): AsyncIterable<unknown> {
+  private async * muxStream(visibility: ((sessionId: string) => boolean) | undefined): AsyncIterable<unknown> {
     let n = 0
     for (const payload of this.muxPayloads) {
+      if (visibility !== undefined && payload.sessionId !== undefined && !visibility(payload.sessionId)) continue
       yield { rpcId: `rpc-${n++}`, payload: payload as never }
     }
   }
 
-  private async * hostStream(): AsyncIterable<unknown> {
+  private async * hostStream(visibility: ((sessionId: string) => boolean) | undefined): AsyncIterable<unknown> {
     let n = 0
     for (const payload of this.hostPayloads) {
+      if (visibility !== undefined) {
+        if (typeof payload.sessionId === 'string' && !visibility(payload.sessionId)) continue
+        if (Array.isArray(payload.archivedSessionIds)) {
+          const kept = (payload.archivedSessionIds as unknown[]).filter(id => visibility(String(id)))
+          yield { rpcId: `rpc-${n++}`, payload: { ...payload, archivedSessionIds: kept } as never }
+          continue
+        }
+      }
       yield { rpcId: `rpc-${n++}`, payload: payload as never }
     }
   }

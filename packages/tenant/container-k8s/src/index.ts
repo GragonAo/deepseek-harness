@@ -71,7 +71,7 @@ import { terminalPhases, describeStatus, parsePodStatus } from './status.ts'
 import type { SandboxStatus } from './status.ts'
 /** 查读一个已缓存沙箱句柄的过程与结果，供内部缓存使用。 */
 interface CachedSandbox {
-  /** 这次解析面对的 Pod 名；它由 (租户, 用户) 唯一决定，用于释放时点名删除。 */
+  /** 这次解析面对的 Pod 名；它由 (租户, 用户) 唯一决定，续约失败时按它丢掉本地引用。 */
   podName: string
   /** 观测到的沙箱状态。 */
   status: SandboxStatus
@@ -149,9 +149,13 @@ function describeAnswerFailure(error: unknown): string {
 /**
  * Kubernetes 容器运行时（`ctx.containerRuntime`）。
  *
- * 每个 (租户, 用户) 一个裸 Pod。裸 Pod 没有控制器，因此不会有东西背着 host 把它重建；
- * host 会收养一个已存在、且记录的指纹仍与当前配置一致的 Pod，否则替换掉它。
- * 有了收养，重启 host 才便宜：否则每次重启都会丢掉所有已经热的沙箱。
+ * 每个 (租户, 用户) 一个裸 Pod。裸 Pod 没有控制器，因此不会有东西背着 host 把它重建。
+ * 沙箱由所有服务同一 (租户, 用户) 的宿主副本共用，回收的唯一权威是沙箱自己的空闲
+ * watchdog（`idleTimeoutMs`，无活动自退）加启动时收终态残骸：宿主从不主动删运行中的
+ * Pod——它的缓存看不见别的副本正在使用同一个沙箱，删它就是打断别人正在跑的执行。
+ * 因此 host 收养任何 Running/Pending 的既有 Pod（指纹不符只记 warning，运行中沙箱保留
+ * 旧 spec 直到空闲退出），只删除并重建终态 Pod。有了收养，重启 host 才便宜：否则每次
+ * 重启都会丢掉所有已经热的沙箱。
  */
 export class K8sContainerRuntime extends ContainerRuntime {
   /**
@@ -205,8 +209,8 @@ export class K8sContainerRuntime extends ContainerRuntime {
     readyTimeoutMs: z.natural().min(1).default(DEFAULT_READY_TIMEOUT_MS),
     readyPollMs: z.natural().min(1).default(DEFAULT_READY_POLL_MS),
     // 就绪探针时序（秒）：每一项都有包内默认值，站点只需写想改的那几项。
-    // 它写进 pod spec，因而也进指纹：改了它就等于换了沙箱形态，运行中的旧 Pod 会被替换，
-    // 否则「配置已改」与「实际在跑」会长期不一致而没人发现。
+    // 它写进 pod spec，因而也进指纹：指纹不符的运行中 Pod 会被收养并记 warning，
+    // 保留旧 spec 直到空闲退出，之后的下一次启动才按新 spec 建。
     readinessProbe: z.object({
       initialDelaySeconds: z.natural().min(0).default(DEFAULT_SANDBOX_READINESS_PROBE.initialDelaySeconds),
       periodSeconds: z.natural().min(1).default(DEFAULT_SANDBOX_READINESS_PROBE.periodSeconds),
@@ -431,11 +435,11 @@ export class K8sContainerRuntime extends ContainerRuntime {
       if (sessionDir !== undefined) await this.ensureSessionDir(status, key, sessionDir, transport.signal)
       return await this.runIn(this.toolExecBaseUrl(status), req, transport.signal)
     } catch (error: unknown) {
-      // 沙箱没有保证的寿命：Pod 可能被驱逐、被另一个实例的空闲回收删掉，host 可能重启。
+      // 沙箱没有保证的寿命：Pod 可能被驱逐、按自己的空闲预算退出，host 可能重启。
       // 缓存的地址那时就是死的，而之后每一次调用都会以同一种方式失败。
       // `client.exec` 只在传输或协议失败时 reject —— 命令自己的退出码是随结果回来的 ——
-      // 所以一次 reject 意味着这个沙箱可能已经不在了：丢掉它并对新沙箱重跑同一条请求，
-      // 而不是把一个「沙箱不可达」的错误抛给主体。
+      // 所以一次 reject 意味着这个沙箱可能已经不在了：丢掉句柄并重新解析（还在跑就收养，
+      // 已终态才重建），对新解析出的沙箱重跑同一条请求，而不是把一个「沙箱不可达」的错误抛给主体。
       if (opts?.signal?.aborted === true) throw error
       this.discard(key)
       if (timeoutOf(transport.signal, TRANSPORT_TIMEOUT) !== undefined) {
@@ -488,28 +492,6 @@ export class K8sContainerRuntime extends ContainerRuntime {
       exec,
       roundTripTimeoutMs: this.transportTimeoutMs,
     })
-  }
-
-  /**
-   * 采纳或新建的沙箱都要过这一关：就绪，且它的 tool-exec 服务答得上话。过不了就删掉它。
-   *
-   * 一个在自己的启动期限里没就绪、或就绪了却答不上话的沙箱，对任何实例都不可用：`ensureSandbox`
-   * 只收养 Running/Pending，而收养之后同样要过这一关，所以留着它只会永久占住这个 (租户, 用户)——
-   * 每一次重试都重新收养同一个坏掉的 Pod，而裸 Pod 没有控制器，谁也不会把它收走。
-   * @param podName - 沙箱 Pod 名。
-   * @param signal - 这次启动的期限。
-   * @returns 就绪且服务可用的沙箱状态。
-   * @throws 这个沙箱没能在期限内可用时；抛出前已经尝试删掉它。
-   */
-  private async confirmOrRelease(podName: string, signal: AbortSignal): Promise<SandboxStatus> {
-    try {
-      return await this.confirmSandbox(podName, signal)
-    } catch (error: unknown) {
-      await this.releasePod(podName).catch(() => {
-        // 删不掉就留着：下一次使用还会收养它并在这里再到一次，抛出的仍是这一次的失败。
-      })
-      throw error
-    }
   }
 
   /**
@@ -633,7 +615,7 @@ export class K8sContainerRuntime extends ContainerRuntime {
       return await raceAbort(this.startSandbox(tenant, subject, d.signal), d.signal)
     } catch (error: unknown) {
       // 没跑完的启动不能给这个主体留下任何缓存：`starting` 里的那一项会把同一个永不 settle 的
-      // promise 交给之后每一次 exec，而 `discard` 丢掉缓存的句柄、空闲计时器和那个 Pod。
+      // promise 交给之后每一次 exec，而 `discard` 丢掉缓存的句柄。
       this.starting.delete(key)
       this.discard(key)
       const timeout = timeoutOf(d.signal, START_TIMEOUT)
@@ -696,36 +678,25 @@ export class K8sContainerRuntime extends ContainerRuntime {
 
     const existing = await this.readStatus(podName, signal)
     if (existing.phase !== 'Missing') {
-      // 沙箱由所有服务同一 (租户, 用户) 的 host 实例共享，不属于碰巧启动它的那一个实例。
-      // 指纹不一致意味着这个沙箱不是按当前 spec 建的：滚动升级换了镜像、挂载或环境之后必然如此。
-      // 拒绝服务会让升级瞬间把在跑的每个案件都变成"执行层不存在"，所以按当前 spec 重建，
-      // 并把这个沙箱的来历与两边的指纹都记进日志——它丢掉的会话态只能从日志追。
-      if (existing.fingerprint !== fingerprint) {
-        if (!await this.claimForReplacement(podName, tenantId, subject, existing.phase)) {
-          // 别的副本正持有这个沙箱：不替换它，按现状收养（生产上表现为「交给别人继续跑」）。
-          this.ctx.logger.info(
-            'container-k8s: keeping sandbox %s for tenant %s subject %s: another replica owns it (phase %s)',
-            podName, tenantId, subject, existing.phase,
+      // Running 和 Pending 都算活着：一律收养。沙箱由所有服务同一 (租户, 用户) 的 host 实例共享，
+      // 宿主的缓存看不见别的副本正在它上面跑执行——删一个活着的 Pod 就是打断别人的工作。
+      if (existing.phase === 'Running' || existing.phase === 'Pending') {
+        // 指纹不一致意味着这个沙箱不是按当前 spec 建的（滚动升级换了镜像、挂载或环境之后必然如此）。
+        // 不删它：运行中沙箱保留旧 spec 直到空闲退出，退出后的下一次启动才按新 spec 建。
+        // 把两边的指纹记进日志——这段窗口里「配置已改」与「实际在跑」是有意不一致的。
+        if (existing.fingerprint !== fingerprint) {
+          this.ctx.logger.warn(
+            'container-k8s: keeping running sandbox %s for tenant %s subject %s: its recorded spec %s differs from the local %s; it keeps the old spec until it exits idle, and the next start builds the current spec',
+            podName, tenantId, subject, existing.fingerprint || '<none>', fingerprint,
           )
-          return await this.confirmOrRelease(podName, signal)
         }
-        this.ctx.logger.warn(
-          'container-k8s: replacing sandbox %s for tenant %s subject %s: it was created from a different spec (recorded %s, local %s)',
-          podName, tenantId, subject, existing.fingerprint || '<none>', fingerprint,
-        )
-        await this.releasePod(podName, signal)
-      }
-      // Running 和 Pending 都算活着：直接收养。收养另一个实例还在启动的沙箱，
-      // 才不会把一个实例的工作删掉另一个实例的手上；若这个沙箱最终不可用，
-      // 下面的就绪等待会大声失败。
-      else if (existing.phase === 'Running' || existing.phase === 'Pending') {
         // 收养另一个实例的沙箱时日志里留一行：宿主之后执行的每一条命令都落在它上面，
         // 而这条对应关系只存在于内存里（`sandboxes` 缓存），进程一换就查不到了。
         this.ctx.logger.info(
           'container-k8s: adopting sandbox %s for tenant %s subject %s (phase %s)',
           podName, tenantId, subject, existing.phase,
         )
-        return await this.confirmOrRelease(podName, signal)
+        return await this.confirmSandbox(podName, signal)
       }
       // 已经退出的沙箱不能复用；不等待直接替换，
       // 免得一个实例的启动被另一个实例的收尾拖住。
@@ -760,7 +731,7 @@ export class K8sContainerRuntime extends ContainerRuntime {
         podName, tenantId, subject,
       )
     }
-    return await this.confirmOrRelease(podName, signal)
+    return await this.confirmSandbox(podName, signal)
   }
 
   /**
@@ -769,6 +740,11 @@ export class K8sContainerRuntime extends ContainerRuntime {
    *
    * 第二步不是多余：Pod 的 Ready 只说明容器进程起来了，entrypoint 绑定端口是它自己的事，
    * 这段空档里第一条命令会撞上连接被拒。`container-docker` 的 `waitReady` 挡的是同一件事。
+   *
+   * 失败只抛出，不删 Pod：沙箱是所有宿主副本共用的资源，就绪失败可能只是这一次的观测窗口
+   * 不够，下一次 `ensureSandbox` 会重新收养并再探一次。代价是永不就绪的 Pod 会留到进入终态
+   * 才被 reconcile/启动收尸清掉，而卡在 Pending 的坏 Pod（例如缺节点目录）要运维介入——
+   * 这是「绝不主动删共享资源」的有意取舍。
    * @param podName - 沙箱 Pod 名。
    * @param signal - 这次启动的期限。
    * @returns 就绪且服务可用的沙箱状态。
@@ -902,45 +878,17 @@ export class K8sContainerRuntime extends ContainerRuntime {
   }
 
   /**
-   * 丢掉一个主体缓存的沙箱，并删掉它的 Pod。exec 传输失败与启动失败两条路径都到这里：
-   * 下一次 `ensureSandbox` 会重新解析一个。
+   * 丢掉一个主体缓存的沙箱句柄，仅此而已。exec 传输失败与启动失败两条路径都到这里：
+   * 下一次 `ensureSandbox` 会重新解析（还在跑就收养，已终态才重建）。
    *
-   * 空闲回收不在这里：一个沙箱有没有人用，只有沙箱自己看得见——每个请求都要到达容器，
+   * 不删 Pod：一个沙箱有没有人用，只有沙箱自己看得见——每个请求都要到达容器，
    * 而宿主的缓存只是「我上次拿到的那个地址」，多副本部署下它看不见别的副本正在用的沙箱，
-   * 按缓存计时就会删掉别人正在使唤的 Pod。沙箱各自按 `idleTimeoutMs` 自行退出
-   * （见 container-docker 的 `tool-exec.ts` 空闲 watchdog），这里只负责丢句柄。
+   * 主动删就会打断别人正在跑的执行。回收的唯一权威是沙箱各自按 `idleTimeoutMs` 自行退出
+   * （见 container-docker 的 `tool-exec.ts` 空闲 watchdog）加启动时收终态残骸。
    * @param key - (租户, subject) 作用域键。
    */
   private discard(key: string): void {
-    const cached = this.sandboxes.get(key)
-    if (cached === undefined) return
     this.sandboxes.delete(key)
-    void this.releasePod(cached.podName).catch(() => {
-      // Pod 已经不在了，或 apiserver 此刻不可达。两种情况下一次 exec 的冷启动都会覆盖，
-      // 这次失败没有别的用处。
-    })
-  }
-
-  /**
-   * 替换（删除+重建）一个沙箱前确认所有权。
-   *
-   * 终态 Pod 直接放行：它已经跑完，删掉它不会打断任何人的工作。运行中的 Pod 只有在
-   * 「租约空闲/已过期」或「本来就是我持有」时才允许替换——否则另一个副本正在用它。
-   * @param podName - 沙箱 Pod 名。
-   * @param tenantId - 租户 ID。
-   * @param subject - 主体 ID。
-   * @param phase - 该 Pod 当前阶段。
-   * @returns 是否允许替换。
-   */
-  private async claimForReplacement(
-    podName: string, tenantId: string, subject: string, phase: string,
-  ): Promise<boolean> {
-    const lease = this.lease
-    if (lease === undefined) return true
-    if (phase === 'Succeeded' || phase === 'Failed') return true
-    const key = { sandboxId: podName, tenantId, userId: subject }
-    const claimed = await lease.claim(key, this.ownerPod)
-    return claimed !== undefined
   }
 
   /**
@@ -1076,7 +1024,9 @@ export class K8sContainerRuntime extends ContainerRuntime {
   }
 
   /**
-   * 删除一个沙箱 Pod。调用方不等待它消失：裸 Pod 没有控制器，下一次启动自己会重建它。
+   * 删除一个**终态**沙箱 Pod：替换路径与 reconcile 只对着 Succeeded/Failed 调用它。
+   * 运行中的 Pod 从不经过这里——回收权威是沙箱自己的空闲 watchdog 与启动收尸。
+   * 调用方不等待它消失：裸 Pod 没有控制器，下一次启动自己会重建它。
    * @param podName - 沙箱 Pod 名。
    * @param signal - 这次启动的期限，若在启动路径上调用。
    */

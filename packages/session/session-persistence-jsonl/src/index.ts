@@ -201,10 +201,19 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
     return this.coordinator.inspect(id, signal)
   }
 
-  // JSONL is sequential media: no loadStoredFrom hook, so the coordinator
-  // parses the stored prefix (both encodings) and skips forward to fromSeq.
-  readFrom(id: SessionId, fromSeq: number, signal?: AbortSignal): Promise<{ meta: SessionHeader; events: SessionEvent[] }> {
-    return this.coordinator.readFrom(id, fromSeq, signal)
+  // JSONL is sequential media: no loadStoredFrom/loadStoredTail/readStoredSnapshot
+  // hooks, so the coordinator parses the stored prefix (both encodings) and
+  // skips or slices here, and snapshot falls back to list + readStoredRevision.
+  readFrom(id: SessionId, fromSeq: number, signal?: AbortSignal, limit?: number): Promise<{ meta: SessionHeader; events: SessionEvent[] }> {
+    return this.coordinator.readFrom(id, fromSeq, signal, limit)
+  }
+
+  override readTail(id: SessionId, limit: number, signal?: AbortSignal): Promise<{ meta: SessionHeader; events: SessionEvent[] }> {
+    return this.coordinator.readTail(id, limit, signal)
+  }
+
+  override snapshot(id: SessionId, signal?: AbortSignal): Promise<SessionPersistenceSnapshot | undefined> {
+    return this.coordinator.snapshot(id, signal)
   }
 
   // One method serves both public `list` and the backend hook; delegating it to

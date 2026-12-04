@@ -31,7 +31,7 @@ Kubernetes 租户容器运行时：每个 (租户, 用户) 一个裸沙箱 Pod�
 
 ## 规格指纹
 
-每个 Pod 携带一个 `dsh.dev/spec-fingerprint` 注解，即对已解析 Pod spec 计算的 SHA-256。每次调用时 provider 把运行中沙箱的注解与它此刻会构建出的摘要做比较：相等则收养该沙箱，不同则删除并重建。摘要与顺序无关，因此两个宿主读同一份配置会得到一致结果；顺序敏感的摘要会让每次重启都重建每个沙箱。
+每个 Pod 携带一个 `dsh.dev/spec-fingerprint` 注解，即对已解析 Pod spec 计算的 SHA-256。每次调用时 provider 把运行中沙箱的注解与它此刻会构建出的摘要做比较：运行中的 Pod 无论指纹是否一致都被收养——不一致只记一条 warning，运行中沙箱保留旧 spec 直到空闲退出，退出后的下一次启动才按新 spec 建；只有终态 Pod 才被删除重建。摘要与顺序无关，因此两个宿主读同一份配置会得到一致结果；顺序敏感的摘要会让每次重启都重建每个沙箱。
 
 ## 配置
 
@@ -49,11 +49,11 @@ Kubernetes 租户容器运行时：每个 (租户, 用户) 一个裸沙箱 Pod�
 
 `idleTimeoutMs` 就是这份预算。provider 把它作为 `DSH_TOOL_EXEC_IDLE_MS` 注入 Pod 环境，容器内的 tool-exec 服务在那么长时间没有请求到达、且没有东西正在执行时退出。比预算更长的命令绝不会被打断：进行中的请求不算空闲。退出后的容器让它的 Pod 以 `Succeeded` 结束（`restartPolicy: Never`），下一次启动会删除本 provider 持有的终态 Pod（`-l dsh.dev/managed=true` 加一个 `status.phase` 选择器）——只删终态 Pod，因为 `Running` 或 `Pending` 的 Pod 可能是另一个副本的沙箱。
 
-无法服务的沙箱会被删除而不是留在原地。在 `startTimeoutMs` 内始终未就绪的 Pod，或已就绪但其 tool-exec 服务始终不应答的 Pod，对每个副本都不可用：收养覆盖 `Running`/`Pending` 的 Pod，留着它就会永久占住该 (租户, 用户)，而每次重试都收养同一个坏 Pod。
+就绪失败不删 Pod。在 `startTimeoutMs` 内始终未就绪、或已就绪但其 tool-exec 服务始终不应答的 Pod，会让这一次启动大声失败，但 Pod 留在原地：它可能正被别的副本使用，也可能只是这一次的观测窗口不够，下一次解析会重新收养并再探一次。代价是永不就绪的 Pod 会留到进入终态才被 reconcile/启动收尸清掉，而卡在 `Pending` 的坏 Pod（例如缺节点目录）要运维介入——这是「绝不主动删共享资源」的有意取舍。
 
 「就绪」指的是 tool-exec 端口已经在服务，而不只是容器进程存在：沙箱容器带一条 `tcpSocket` 就绪探针（探的是同一个 `toolExecPort`），所以 `Ready` 与「能跑命令」之间不再有一段无人担保的空档。探针之后的 `readyTimeoutMs` 只覆盖剩下的那一小步。
 
-省略 `idleTimeoutMs` 意味着沙箱永不自行退出。`sandboxCacheTtlMs` 仍然限制宿主复用其缓存句柄的时长；在存活句柄之下退出的沙箱，代价是一次失败 exec，重试路径会据此重建。
+省略 `idleTimeoutMs` 意味着沙箱永不自行退出。`sandboxCacheTtlMs` 仍然限制宿主复用其缓存句柄的时长；在存活句柄之下退出的沙箱，代价是一次失败 exec，重试路径会重新解析：还在跑就收养，已终态才重建。exec 传输失败与启动失败都只丢本地句柄，宿主 dispose 也只清句柄——回收的唯一权威是沙箱自己的空闲 watchdog 加启动收终态。
 
 ## 交互式会话
 
@@ -61,7 +61,7 @@ Kubernetes 租户容器运行时：每个 (租户, 用户) 一个裸沙箱 Pod�
 
 会话身份从沙箱自己的进程表读取，而不是从 `kubectl`：`/proc` 是镜像仅有的进程表（没有 `procps`，因此没有 `ps`），所以 provider 跑一个遍历 `/proc/[0-9]*/stat` 的 POSIX shell 循环来得知会话 id 与该终端的前台进程组，并以作为程序运行的 `kill -s <signal> -- -<pgid>` 向进程组发信号。两者都是走 tool-exec 端口的一次性命令。这也正是镜像必须保持 `/proc` 可读并装有 coreutils `kill` 的原因：没有它们的沙箱根本开不出交互式会话，会在 `terminal_open` 处显式失败。
 
-会话存活期就是沙箱的存活期。终端**不会**在 Pod 被替换后存活：因新规格指纹而被删除重建、被集群驱逐、或因空闲而退出的沙箱，会让每个会话的 CLI 进程失去它的 Pod，于是下一次写入失败、该会话的 `done` 落定，终端报告的是一个已退出的会话而不是活会话。会话的归属者是打开它的那个确切 Agent（[`tool-terminal`](../../terminal/tool-terminal)），关闭该 Agent 的会话会随之关闭容器侧会话。
+会话存活期就是沙箱的存活期。终端**不会**在 Pod 被替换后存活：被集群驱逐、因空闲而退出、或终态后被重建的沙箱，会让每个会话的 CLI 进程失去它的 Pod，于是下一次写入失败、该会话的 `done` 落定，终端报告的是一个已退出的会话而不是活会话。会话的归属者是打开它的那个确切 Agent（[`tool-terminal`](../../terminal/tool-terminal)），关闭该 Agent 的会话会随之关闭容器侧会话。
 
 ## 输出上限
 
@@ -81,19 +81,19 @@ None, as the provider moves commands into a Pod and returns their stdout, stderr
 `affinity`。因此节点污点照常生效——多节点集群里 master / control-plane 的
 `node-role.kubernetes.io/control-plane:NoSchedule` 会把沙箱挡在控制面节点之外，与其它工作负载一致。
 需要放宽或收紧落点时由 `nodeSelector` / `tolerations` / `affinity` 显式声明，这三项直接写进 Pod spec
-并参与 spec 指纹：改配置会让运行中的沙箱在下次 exec 时被按新 spec 重建。
+并参与 spec 指纹：改配置后运行中的沙箱保留旧 spec 直到空闲退出，之后的下一次启动才按新 spec 建。
 
 ## Known Limitations and Deferred Work
 
 - **claim 解析是全有或全无。** `claimRoot` 必须包含每一个已配置的根目录，因此 claim 模式的部署从 claim 挂载所有层级且不留下任何 `hostPath`；无法让一个层级留在节点路径上而另一个移到 claim。
 - **claim 不给出源缺失信号。** Kubernetes 会把缺失的 `subPath` 建为空目录，因此 claim 模式的启动会对着一个从未开通的租户目录树成功。本 provider 没有与 `container-docker` 的 `requireMountSources` 等价的宿主侧预检。
 - **沙箱启动不做池化。** 冷 Pod 要花几秒，而 docker 容器只要几毫秒；自行因空闲退出的沙箱意味着繁忙租户在下一轮次再次支付该代价。预热 Ready 池需要一个在会话之间持有这些 Pod 的归属者。
-- **未被复用的沙箱只在终态时被回收。** 启动清扫删除本 provider 的 `Succeeded` 与 `Failed` Pod，而 `Running` 的 Pod 会在其 (租户, 用户) 下次被使用时再次被收养——若它无法服务也会在那时被删除。一个 (租户, 用户) 永不再用的运行中 Pod 会一直留着，直到运维按标签删除它，因为删除存活 Pod 会让一个副本毁掉另一个副本的沙箱。
+- **未被复用的沙箱只在终态时被回收。** 启动清扫删除本 provider 的 `Succeeded` 与 `Failed` Pod，而 `Running`/`Pending` 的 Pod 会在其 (租户, 用户) 下次被使用时再次被收养——就绪失败只让那一次调用失败，不删 Pod。一个 (租户, 用户) 永不再用的运行中 Pod 会一直留着，直到它按空闲预算退出或运维按标签删除它，因为删除存活 Pod 会让一个副本毁掉另一个副本的沙箱。
 - **只设 limits，不设 requests；limits 会不会变成预留量由集群决定。** `memoryLimit` 与 `cpuLimit` 落成沙箱容器上的 `limits`，这里有意不声明 `requests`：多个 (租户, 用户) 的沙箱是逐个突发起来的，声明等额 requests 会把内存从节点上永久预留出去。但**集群可以把 limits 回填成 requests**，验收集群（k8s v1.28.15）就是这样——用一个只写 `limits.memory=1Gi` 的合成 Pod 实测，落库后 `requests.memory` 被填成同值（该命名空间没有 LimitRange，也没有变更型 webhook，`managedFields` 为空）。预留量决定能否调度：该节点 allocatable 只有 4 核（已请求 1150m），所以 `cpuLimit: 4` 会让沙箱 Pod 永远因 `Insufficient cpu` 停在 Pending，验收部署只配 `memoryLimit`。调这两个值之前先确认节点给得起它们换来的预留量。
 - **输出上限覆盖的是捕获，不是命令自身的内存。** `maxOutputBytes` 按流生效，因此同时写两条流的命令可以留存该值的两倍，而一个自身就吃掉容器全部内存的命令（比如在内存里排序大文件）仍能拖垮沙箱：该上限只是通过**捕获**阻止沙箱无限增长。命令自身的内存由 `memoryLimit` 上界（CPU 由 `cpuLimit`），越界时被 OOM killer 杀掉的是这个沙箱自己的 cgroup，而不是节点上别的负载——验收集群上实测容器内 `/sys/fs/cgroup/memory.max` 等于配置值（配 `6Gi` 时读回 `6442450944`），即这个界限落在内核上而不只是 API 对象上。**不配 `memoryLimit` 的部署里沙箱没有内存上界**：Pod 落在 BestEffort，可以一路吃到节点内存耗尽，而内核在那一刻按 `oom_score_adj` 挑受害者——被挑中的可能是节点上任何与它无关的进程。生产部署必须配它。
 - **事件只在启动超时时读取。** 启动后失败的沙箱，其容器状态出现在失败消息里，但解释它的事件不在其中。
 - **网络是集群的。** docker provider 的 `tenant.network: none` 没有对应物：未安装 NetworkPolicy 控制器，因此沙箱能到达集群能到达的一切。
-- **交互式会话随其沙箱一起消亡。** 因新规格指纹被替换、被驱逐或因空闲而退出的 Pod 会带走其中每个终端会话；该 (租户, 用户) 的会话必须重新打开。无法让会话跨越 Pod 替换存活，因为终端住在当时附着到旧 Pod 的那个 CLI 进程里。
+- **交互式会话随其沙箱一起消亡。** 被驱逐、因空闲而退出、或终态后被重建的 Pod 会带走其中每个终端会话；该 (租户, 用户) 的会话必须重新打开。无法让会话跨越 Pod 替换存活，因为终端住在当时附着到旧 Pod 的那个 CLI 进程里。
 - **`pods/exec` 是终端功能的部署要求。** 没有它的宿主 Role 仍能运行每一条一次性命令，只会让 `terminal_open` 失败——这是有意的：`pods/exec` 是在该 namespace 内执行集群范围代码，不提供终端的部署不应授予它。
 - **没有终端 resize。** `openPty` 在会话打开时固定窗口大小，因此为 40×160 打开的终端会渲染一个在启动时读取该大小的程序。放大或缩小既有终端需要对 `container` 增加一个操作，以及一条通往运行时 CLI 的信号路径，两者目前都没有调用方。
 - **会话的探测是针对同一沙箱的一次性命令。** tool-exec 服务在会话中途停止应答的沙箱，会报告探测失败而不是给出错误的前台进程组；该会话随后按自己的截止时间落定。

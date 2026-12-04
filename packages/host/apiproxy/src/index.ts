@@ -17,7 +17,6 @@ import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type { ApiProxy } from './api/index.ts'
 import { createApiProxy, DEFAULT_COLD_BLANK_PROBE_MAX_BYTES } from './api-proxy.ts'
-import type { RemoteSessionEventSource } from './remote-events.ts'
 import {
   DEFAULT_SESSION_LOG_COMPRESSION_LEVEL,
   type SessionLogCompressionLevel,
@@ -30,6 +29,8 @@ export { AbstractApiClient, InProcessApiClient } from './fetch/client.ts'
 export type { IApiClient } from './fetch/client.ts'
 export { createApiProxy, SESSION_ID_PLACEHOLDER } from './api-proxy.ts'
 export type { ApiProxyDefaults } from './api-proxy.ts'
+export { runWithSessionVisibility, currentSessionVisibility } from './session-visibility.ts'
+export type { SessionVisibility } from './session-visibility.ts'
 export { generateOpenApiDocument } from './openapi.ts'
 export type { OpenApiDocument } from './openapi.ts'
 
@@ -51,11 +52,6 @@ export interface Config {
    * gives each session its own directory inside that container.
    */
   cwd?: string
-  /**
-   * 跨副本事件源。注入后 `events.mux` 也会把其它副本上产生的会话事件推给本地订阅者；
-   * 不注入时只分发本进程的事件（单副本语义）。
-   */
-  remoteSessionEvents?: RemoteSessionEventSource
   /**
    * Whether this deployment can hand paths to a native desktop opener —
    * the `hasDocument` capability the agent-preset roster reports. Absent,
@@ -114,8 +110,6 @@ export class ApiProxyService extends Service implements ApiProxy {
     coldBlankProbeMaxBytes: z.natural().default(DEFAULT_COLD_BLANK_PROBE_MAX_BYTES),
     userQuestionsProvider: z.boolean().default(true),
     createProjectDirectory: z.boolean().default(true),
-    // 跨副本事件源：外部注入的对象（不可序列化，故用 any）；缺省即单副本语义。
-    remoteSessionEvents: z.any().default(undefined as unknown as RemoteSessionEventSource),
   })
 
   readonly sessions: ApiProxy['sessions']
@@ -136,7 +130,6 @@ export class ApiProxyService extends Service implements ApiProxy {
   constructor(ctx: Context, config: Config) {
     super(ctx, 'apiProxy')
     const api = createApiProxy(ctx, {
-      ...(config.remoteSessionEvents === undefined ? {} : { remoteSessionEvents: config.remoteSessionEvents }),
       defaultModelSelection: () => ctx.agentDefaultModel.currentSelection(),
       saveDefaultModelSelection: selection => ctx.agentDefaultModel.saveSelection(selection),
       cwd: config.cwd ?? process.cwd(),

@@ -47,6 +47,7 @@ JSONL 持久会话存储后端：`SessionPersistence` 的一个具体实现（`d
 - **非修改式检查。**`inspect()` 返回不可变、平衡的逻辑视图，并可在内存中合成恢复 closer，但不会截断不完整尾部或更改轻量修订。
 - **连续 seq。**`append` 拒绝第一个 `seq` 不继续已存储日志的批次，并拒绝无法 JSON 序列化的 `event.data`，同时命名违规事件类型。
 - **轻量修订。**`listSnapshots(signal?)` 使用 device、inode、size 和纳秒时间戳标识日志，避免解析完整日志；该标识会在 append、修复、替换或存储变更后改变。完整前缀读取要求读取字节前后的身份一致，`readStoredRevision()` 使用同一身份校验保留的 preparation，而不加载日志。快照列表通过产物发现原样转发该信号，并在每个 `stat` 前后检查取消；由于文件系统 `stat` 不可中断，取消会等待活动调用完成，然后在不启动另一次调用的情况下拒绝。
+- **顺序读取。**JSONL 不实现任何寻址钩子：`snapshot(id)` 组合 header 发现与 stat 派生修订值；`readTail(id, limit)` / `readFrom(id, fromSeq, signal?, limit?)` 解析已存储前缀再切片——界限作用于返回的事件，而非物理解析。
 
 ## 写入路径
 

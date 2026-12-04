@@ -17,7 +17,7 @@ import {
 } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent, SessionId, SessionHeader } from '@deepseek-ai/dsh-session'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
-import type { SessionInspection, SessionLocation } from './index.ts'
+import type { SessionInspection, SessionLocation, SessionPersistenceSnapshot } from './index.ts'
 import type { SessionPersistenceRevision } from './revision.ts'
 import { observeQueuedAbort, SessionPreparations } from './preparations.ts'
 import type { SessionPreparationReservation } from './preparations.ts'
@@ -167,9 +167,10 @@ export interface StoredPrefix<TornMarker = unknown> {
 }
 
 /**
- * A stored session's header plus the events at or past a requested seq — the
+ * A stored session's header plus a bounded contiguous event region — the
  * return shape of the optional seek-capable
- * {@link PersistenceBackend.loadStoredFrom} hook. Non-mutating reads carry no
+ * {@link PersistenceBackend.loadStoredFrom} and
+ * {@link PersistenceBackend.loadStoredTail} hooks. Non-mutating reads carry no
  * torn marker: there is nothing to repair.
  */
 export interface StoredSuffix {
@@ -235,8 +236,39 @@ export interface PersistenceBackend<TornMarker = unknown> {
    * @param fromSeq - first event seq to include (non-negative safe integer,
    *   validated by the coordinator before this hook runs).
    * @param signal - optional cancellation for backend read work.
+   * @param limit - optional maximum number of suffix events to return
+   *   (positive safe integer, validated by the coordinator before this hook
+   *   runs); the hook must honor the bound on its returned events.
    */
-  loadStoredFrom?(id: SessionId, fromSeq: number, signal?: AbortSignal): Promise<StoredSuffix | undefined>
+  loadStoredFrom?(id: SessionId, fromSeq: number, signal?: AbortSignal, limit?: number): Promise<StoredSuffix | undefined>
+
+  /**
+   * Optional single-row point read behind the service's `snapshot`: the
+   * stored header and current revision for one id without reading any event
+   * rows. Returns `undefined` when the id is absent. The revision uses the
+   * same representation as {@link readStoredRevision}. A backend that omits
+   * this hook gets the coordinator's fallback — {@link list} plus
+   * {@link readStoredRevision}.
+   * @param id - persisted session id to resolve.
+   * @param signal - optional cancellation for backend read work.
+   */
+  readStoredSnapshot?(id: SessionId, signal?: AbortSignal):
+  Promise<{ meta: SessionHeader; revision: SessionPersistenceRevision } | undefined>
+
+  /**
+   * Optional seek-capable tail read behind the service's `readTail`: the
+   * header plus the last `limit` stored events in ascending seq order,
+   * without reading the whole log. Only events from the valid contiguous
+   * stored prefix are returned; a torn fragment never reaches the caller.
+   * Non-mutating (no truncation, no closers). A backend that omits this hook
+   * gets the coordinator's fallback — a full suffix read from seq 0 sliced
+   * to its last `limit` events.
+   * @param id - persisted session id to resolve.
+   * @param limit - maximum number of trailing events to return (positive
+   *   safe integer, validated by the coordinator before this hook runs).
+   * @param signal - optional cancellation for backend read work.
+   */
+  loadStoredTail?(id: SessionId, limit: number, signal?: AbortSignal): Promise<StoredSuffix | undefined>
 
   /**
    * Durably append a CONTIGUOUS batch, lazily materializing the session first
@@ -1032,28 +1064,35 @@ export class PersistenceCoordinator<TornMarker = unknown> {
    * @param id - persisted session to read.
    * @param fromSeq - first event seq to include; a non-negative safe integer.
    * @param signal - optional cancellation for queued and backend read work.
-   * @returns stored header and the valid stored events with `seq >= fromSeq`.
+   * @param limit - optional maximum number of suffix events to return; a
+   * positive safe integer, honored on every path.
+   * @returns stored header and the valid stored events with `seq >= fromSeq`,
+   * at most `limit` of them when given.
    */
-  readFrom(id: SessionId, fromSeq: number, signal?: AbortSignal): Promise<{ meta: SessionHeader; events: SessionEvent[] }> {
+  readFrom(id: SessionId, fromSeq: number, signal?: AbortSignal, limit?: number): Promise<{ meta: SessionHeader; events: SessionEvent[] }> {
     if (!Number.isSafeInteger(fromSeq) || fromSeq < 0) {
       return Promise.reject(new TypeError(`readFrom fromSeq must be a non-negative safe integer, got ${String(fromSeq)}`))
     }
+    if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) {
+      return Promise.reject(new TypeError(`readFrom limit must be a positive safe integer, got ${String(limit)}`))
+    }
     const retired = Promise.resolve(this.retirements.get(id))
     const waited = signal === undefined ? retired : observeQueuedAbort(retired, signal, () => false)
-    return waited.then(() => this.serialize(id, () => this.readFromCore(id, fromSeq, signal), signal))
+    return waited.then(() => this.serialize(id, () => this.readFromCore(id, fromSeq, signal, limit), signal))
   }
 
   private async readFromCore(
     id: SessionId,
     fromSeq: number,
     signal?: AbortSignal,
+    limit?: number,
   ): Promise<{ meta: SessionHeader; events: SessionEvent[] }> {
     this.assertNotDeleted(id)
     signal?.throwIfAborted()
     if (this.backend.loadStoredFrom !== undefined) {
       let suffix: StoredSuffix | undefined
       try {
-        suffix = await this.backend.loadStoredFrom(id, fromSeq, signal)
+        suffix = await this.backend.loadStoredFrom(id, fromSeq, signal, limit)
       } catch (error: unknown) {
         if (signal?.aborted) signal.throwIfAborted()
         throw error
@@ -1064,7 +1103,8 @@ export class PersistenceCoordinator<TornMarker = unknown> {
       this.assertVersion(suffix.meta)
       if (suffix.events.some(needsLegacyPrefix)) {
         const whole = await this.readStoredPrefix(id, signal)
-        return { meta: whole.meta, events: whole.events.filter(event => event.seq >= fromSeq) }
+        const events = whole.events.filter(event => event.seq >= fromSeq)
+        return { meta: whole.meta, events: limit === undefined ? events : events.slice(0, limit) }
       }
       const events = snapshotStoredEvents(suffix.events, id)
       this.assertEventsSupported(suffix.meta, events)
@@ -1072,7 +1112,104 @@ export class PersistenceCoordinator<TornMarker = unknown> {
     }
     const whole = await this.readStoredPrefix(id, signal)
     // Sequential fallback: contiguous seqs from 0 make the suffix an index slice.
-    return { meta: whole.meta, events: whole.events.slice(fromSeq) }
+    return {
+      meta: whole.meta,
+      events: whole.events.slice(fromSeq, limit === undefined ? undefined : fromSeq + limit),
+    }
+  }
+
+  /**
+   * Read the last `limit` stored events, detached and non-mutating (the
+   * cold-tail primitive behind the service's `readTail`). Runs on the same
+   * per-id chain as writes; a backend with the seek-capable
+   * {@link PersistenceBackend.loadStoredTail} hook reads only the tail, every
+   * other backend reads its stored prefix and slices here.
+   * @param id - persisted session to read.
+   * @param limit - maximum number of trailing events to return; a positive
+   * safe integer.
+   * @param signal - optional cancellation for queued and backend read work.
+   * @returns stored header and the last `limit` valid stored events in seq order.
+   */
+  readTail(id: SessionId, limit: number, signal?: AbortSignal): Promise<{ meta: SessionHeader; events: SessionEvent[] }> {
+    if (!Number.isSafeInteger(limit) || limit < 1) {
+      return Promise.reject(new TypeError(`readTail limit must be a positive safe integer, got ${String(limit)}`))
+    }
+    const retired = Promise.resolve(this.retirements.get(id))
+    const waited = signal === undefined ? retired : observeQueuedAbort(retired, signal, () => false)
+    return waited.then(() => this.serialize(id, () => this.readTailCore(id, limit, signal), signal))
+  }
+
+  private async readTailCore(
+    id: SessionId,
+    limit: number,
+    signal?: AbortSignal,
+  ): Promise<{ meta: SessionHeader; events: SessionEvent[] }> {
+    this.assertNotDeleted(id)
+    signal?.throwIfAborted()
+    if (this.backend.loadStoredTail !== undefined) {
+      let tail: StoredSuffix | undefined
+      try {
+        tail = await this.backend.loadStoredTail(id, limit, signal)
+      } catch (error: unknown) {
+        if (signal?.aborted) signal.throwIfAborted()
+        throw error
+      }
+      signal?.throwIfAborted()
+      if (tail === undefined) throw new Error(`session "${id}" not found`)
+      this.assertStoredId(id, tail.meta)
+      this.assertVersion(tail.meta)
+      if (tail.events.some(needsLegacyPrefix)) {
+        const whole = await this.readStoredPrefix(id, signal)
+        return { meta: whole.meta, events: whole.events.slice(-limit) }
+      }
+      const events = snapshotStoredEvents(tail.events, id)
+      this.assertEventsSupported(tail.meta, events)
+      return { meta: structuredClone(tail.meta), events }
+    }
+    const whole = await this.readFromCore(id, 0, signal)
+    return { meta: whole.meta, events: whole.events.slice(-limit) }
+  }
+
+  /**
+   * Point-read one stored session's header and revision without reading its
+   * event log (the single-row primitive behind the service's `snapshot`).
+   * Runs on the same per-id chain as writes; a backend with the
+   * {@link PersistenceBackend.readStoredSnapshot} hook reads one metadata row,
+   * every other backend combines {@link PersistenceBackend.list} with
+   * {@link PersistenceBackend.readStoredRevision}.
+   * @param id - persisted session to observe.
+   * @param signal - optional cancellation for queued and backend read work.
+   * @returns the detached header and current revision, or `undefined` when
+   * the id is absent.
+   */
+  snapshot(id: SessionId, signal?: AbortSignal): Promise<SessionPersistenceSnapshot | undefined> {
+    const retired = Promise.resolve(this.retirements.get(id))
+    const waited = signal === undefined ? retired : observeQueuedAbort(retired, signal, () => false)
+    return waited.then(() => this.serialize(id, () => this.snapshotCore(id, signal), signal))
+  }
+
+  private async snapshotCore(id: SessionId, signal?: AbortSignal): Promise<SessionPersistenceSnapshot | undefined> {
+    this.assertNotDeleted(id)
+    signal?.throwIfAborted()
+    if (this.backend.readStoredSnapshot !== undefined) {
+      let stored: { meta: SessionHeader; revision: SessionPersistenceRevision } | undefined
+      try {
+        stored = await this.backend.readStoredSnapshot(id, signal)
+      } catch (error: unknown) {
+        if (signal?.aborted) signal.throwIfAborted()
+        throw error
+      }
+      signal?.throwIfAborted()
+      if (stored === undefined) return undefined
+      this.assertStoredId(id, stored.meta)
+      this.assertVersion(stored.meta)
+      return { header: structuredClone(stored.meta), revision: stored.revision }
+    }
+    const header = (await this.backend.list(signal)).find(entry => entry.id === id)
+    if (header === undefined) return undefined
+    const revision = await this.backend.readStoredRevision(id, signal)
+    if (revision === undefined) return undefined
+    return { header: structuredClone(header), revision }
   }
 
   /** Read one detached physical prefix without logical recovery or caching. */

@@ -126,8 +126,13 @@ export class SqliteSessionPersistence extends SessionPersistence {
     id: SessionId,
     fromSeq: number,
     signal?: AbortSignal,
+    limit?: number,
   ): Promise<{ meta: SessionHeader; events: SessionEvent[] }> {
-    return this.coordinator.readFrom(id, fromSeq, signal)
+    return this.coordinator.readFrom(id, fromSeq, signal, limit)
+  }
+
+  override readTail(id: SessionId, limit: number, signal?: AbortSignal): Promise<{ meta: SessionHeader; events: SessionEvent[] }> {
+    return this.coordinator.readTail(id, limit, signal)
   }
 
   list(signal?: AbortSignal): Promise<SessionHeader[]> {
@@ -136,6 +141,10 @@ export class SqliteSessionPersistence extends SessionPersistence {
 
   listSnapshots(signal?: AbortSignal): Promise<SessionPersistenceSnapshot[]> {
     return this.store.listSnapshots(signal)
+  }
+
+  override snapshot(id: SessionId, signal?: AbortSignal): Promise<SessionPersistenceSnapshot | undefined> {
+    return this.coordinator.snapshot(id, signal)
   }
 }
 

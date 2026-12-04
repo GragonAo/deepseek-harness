@@ -113,7 +113,7 @@ export interface AssetMount {
  * 沙箱归属租约端口（多副本协调）。
  *
  * 由宿主进程注入一份实现（生产是 `@deepseek-ai/dsh-session-persistence-postgres` 的
- * `SandboxLeaseClient`）。没有注入时 provider 退回单副本语义：谁看见谁收养，不做删除门禁。
+ * `SandboxLeaseClient`）。没有注入时 provider 退回单副本语义：谁看见谁收养，不做租约对账。
  *
  * 语义要点（与实现约定，不在这里重复 SQL）：
  * - `claim` 只有「不存在 / 已过期」才能抢到；抢不到返回 `undefined`，代表别的副本正持有；
@@ -192,9 +192,9 @@ export interface Config {
    */
   namespace?: string
   /**
-   * 沙箱归属租约。给了就启用多副本协调：只删除自己持有（或已过期无主）的沙箱，
-   * 孤儿 Pod 会被收养，租约与真实 Pod 不一致时以 Pod 为准。
-   * 不给则退回单副本语义（当前行为）。
+   * 沙箱归属租约。给了就启用多副本对账（reconcile）：孤儿 Pod 会被认领，终态 Pod 删除后
+   * 释放租约，租约与真实 Pod 不一致时以 Pod 为准。运行中的 Pod 无论租约归谁都不删——
+   * 回收权威是沙箱自己的空闲 watchdog 与启动收尸。不给则退回单副本语义（不做对账）。
    */
   lease?: SandboxLeasePort
   /**
@@ -360,7 +360,8 @@ export interface Config {
    *
    * 省略任一项取包内默认值（1 / 2 / 1 / 3）。冷启动慢的集群（跨网络卷挂载、镜像大、节点忙）
    * 需要更长的 `periodSeconds` 与更高的 `failureThreshold`；本地快速集群希望它尽快 Ready。
-   * 它写进 Pod spec，因而也进 spec 指纹：改了它就等于换了沙箱形态，运行中的旧 Pod 会被替换。
+   * 它写进 Pod spec，因而也进 spec 指纹：指纹不符的运行中 Pod 会被收养并记 warning，
+   * 保留旧 spec 直到空闲退出，之后的下一次启动才按新 spec 建。
    */
   readinessProbe?: Partial<SandboxReadinessProbe>
   /**

@@ -39,28 +39,6 @@ export class PostgresSessionStore implements PersistenceBackend<never> {
   /** 分区与索引表的幂等物化；记忆化状态归它自己所有。 */
   private readonly schema: PostgresSchema
 
-  /**
-   * 读某租户某会话在 `afterSeq` 之后的事件（跨副本事件流读端用）。
-   *
-   * 与 `readFrom` 的区别：不需要 ambient (tenant, user) 作用域，也不带用户过滤——
-   * 调用方要的就是「发通知的那个分区里、这个会话的全部事件」。租户 id 到分区名的映射
-   * 与写入侧同一处实现（`tenantPartitionName`）。
-   * @param partition - 租户分区 schema 名（`tenant_<id>`，与通知载荷一致）。
-   * @param sessionId - 会话 ID。
-   * @param afterSeq - 水位（不含）。
-   * @returns 按 seq 升序的事件。
-   */
-  async readAfter(partition: string, sessionId: string, afterSeq: number): Promise<readonly SessionEvent[]> {
-    // partition 就是通知载荷里的分区名（`tenant_<id>`），不再二次映射。
-    const rows = await this.executor.query(
-      `SELECT event FROM ${partition}.session_event WHERE id = $1 AND seq > $2 ORDER BY seq`,
-      [sessionId, afterSeq],
-    )
-    // pg 已经把 jsonb 解析成对象（与 readFrom 等处同一约定：`row.event as SessionEvent`）。
-    // 这里若再 JSON.parse(String(...)) 会拿到 "[object Object]" 并抛错——远端投递会被静默吞掉。
-    return rows.map(row => row.event as SessionEvent)
-  }
-
   constructor(readonly executor: SqlExecutor) {
     this.schema = new PostgresSchema(executor)
   }
@@ -113,6 +91,7 @@ export class PostgresSessionStore implements PersistenceBackend<never> {
     id: SessionId,
     fromSeq: number,
     signal?: AbortSignal,
+    limit?: number,
   ): Promise<StoredSuffix | undefined> {
     signal?.throwIfAborted()
     const tenant = requireTenant()
@@ -128,10 +107,67 @@ export class PostgresSessionStore implements PersistenceBackend<never> {
     assertTenantAgreement(metaRow, tenant.id)
     this.bindings.set(id, { tenant: tenant.id, user })
     const eventRows = await this.executor.query(
-      `SELECT event FROM ${schema}.session_event WHERE id = $1 AND user_id = $2 AND seq >= $3 ORDER BY seq`,
-      [id, user, fromSeq],
+      `SELECT event FROM ${schema}.session_event WHERE id = $1 AND user_id = $2 AND seq >= $3 ORDER BY seq${limit === undefined ? '' : ' LIMIT $4'}`,
+      limit === undefined ? [id, user, fromSeq] : [id, user, fromSeq, limit],
     )
     return { meta: headerFromRow(metaRow), events: eventRows.map(row => row.event as SessionEvent) }
+  }
+
+  /**
+   * 单行点查一个会话的 header 与 revision，不读任何事件行（服务 `snapshot` 的物理原语）。
+   * 走 `session_meta` 主键，存在性检查不必再扫全表。
+   * @param id - 会话 ID。
+   * @param signal - 查询前的取消信号。
+   * @returns header 与版本令牌；会话不存在时 undefined。
+   */
+  async readStoredSnapshot(
+    id: SessionId,
+    signal?: AbortSignal,
+  ): Promise<{ meta: SessionHeader; revision: SessionPersistenceRevision } | undefined> {
+    signal?.throwIfAborted()
+    const tenant = requireTenant()
+    const user = requireUser()
+    const schema = tenantPartitionName(tenant.id)
+    await this.schema.ensureSchema(schema)
+    const rows = await this.executor.query(
+      `SELECT ${META_COLUMNS}, revision FROM ${schema}.session_meta WHERE id = $1 AND user_id = $2`,
+      [id, user],
+    )
+    const row = rows[0]
+    if (row === undefined) return undefined
+    assertTenantAgreement(row, tenant.id)
+    this.bindings.set(id, { tenant: tenant.id, user })
+    return { meta: headerFromRow(row), revision: revisionOf(schema, id, row.revision) }
+  }
+
+  /**
+   * 读一个会话日志的最后 `limit` 条事件（服务 `readTail` 的物理原语）：
+   * `ORDER BY seq DESC LIMIT` 走 `(id, seq)` 主键取尾部，再翻回升序。
+   * @param id - 会话 ID。
+   * @param limit - 最多返回的尾部事件数（协调器已校验为正安全整数）。
+   * @param signal - 查询前的取消信号。
+   * @returns header 与按 seq 升序的尾部事件；会话不存在时 undefined。
+   */
+  async loadStoredTail(id: SessionId, limit: number, signal?: AbortSignal): Promise<StoredSuffix | undefined> {
+    signal?.throwIfAborted()
+    const tenant = requireTenant()
+    const user = requireUser()
+    const schema = tenantPartitionName(tenant.id)
+    await this.schema.ensureSchema(schema)
+    const metaRows = await this.executor.query(
+      `SELECT ${META_COLUMNS} FROM ${schema}.session_meta WHERE id = $1 AND user_id = $2`,
+      [id, user],
+    )
+    const metaRow = metaRows[0]
+    if (metaRow === undefined) return undefined
+    assertTenantAgreement(metaRow, tenant.id)
+    this.bindings.set(id, { tenant: tenant.id, user })
+    const eventRows = await this.executor.query(
+      `SELECT event FROM ${schema}.session_event WHERE id = $1 AND user_id = $2 ORDER BY seq DESC LIMIT $3`,
+      [id, user, limit],
+    )
+    const events = eventRows.map(row => row.event as SessionEvent).reverse()
+    return { meta: headerFromRow(metaRow), events }
   }
 
   async list(signal?: AbortSignal): Promise<SessionHeader[]> {
