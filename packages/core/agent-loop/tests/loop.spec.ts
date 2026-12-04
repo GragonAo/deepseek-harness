@@ -526,7 +526,7 @@ describe('agent loop', () => {
     }])
   })
 
-  it('records raw chunks for replay as assistant/chunk session events', async () => {
+  it('records chunks for replay as assistant/chunk session events (deltas coalesced)', async () => {
     const adapter = new MockAdapter([textResponse('abc')])
     const ctx = await harness(adapter)
     const agent = ctx.agentLoop.create(SessionId('a1'), { provider: 'mock', model: 'mock' })
@@ -535,8 +535,11 @@ describe('agent loop', () => {
     await waitForIdle(ctx, agent)
 
     const chunkEvents = agent.session.events.filter(e => e.type === 'assistant/chunk')
-    // textResponse('abc') = block-start + 3 deltas + block-end + usage + finish = 7
-    expect(chunkEvents).toHaveLength(7)
+    // 分片合并后不再是「一个模型分片一条事件」：block-start + 合并后的文本 + block-end +
+    // usage + finish。相邻的 text-delta 被拼成一条，回放文本仍然与模型输出完全一致（见下）。
+    expect(chunkEvents.length).toBeLessThan(7)
+    expect(chunkEvents.filter(e => e.type === 'assistant/chunk' && e.data.chunk.type === 'text-delta'))
+      .toHaveLength(1)
     // replay: chunk events alone re-assemble to the recorded assistant message
     const deltaText = chunkEvents
       .flatMap(e => e.type === 'assistant/chunk' ? [e.data.chunk] : [])

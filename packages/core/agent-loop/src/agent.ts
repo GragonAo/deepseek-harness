@@ -16,7 +16,7 @@ import type {
   RequestErrorAction,
 } from '@deepseek-ai/dsh-agent'
 import { Inbox, agentEvents, assembleContextFor } from '@deepseek-ai/dsh-agent'
-import type { GenerateOptions, LlmCallConfig, Message, PreparedLlmCall } from '@deepseek-ai/dsh-llm'
+import type { GenerateOptions, LlmCallConfig, Message, PreparedLlmCall, StreamChunk } from '@deepseek-ai/dsh-llm'
 import {
   BlockAssembler,
   LlmError,
@@ -32,6 +32,7 @@ import { canonicalHeader, headerEquals } from '@deepseek-ai/dsh-session'
 import { joinContextSections, renderContextSections, renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import type { PromptAssembly } from '@deepseek-ai/dsh-system-prompt'
 import type { Context } from '@deepseek-ai/cordis'
+import { ChunkCoalescer } from './chunk-coalescer.ts'
 import { RuntimeContextProjection } from './runtime-context.ts'
 import { executeToolCalls } from './tool-calls.ts'
 
@@ -61,6 +62,14 @@ function requestProposal(header: EpochHeader): LlmCallConfig {
 }
 
 /** Drives one session through turn and step boundaries. */
+/**
+ * 分片合并的落库粒度。
+ *
+ * 512 字符约等于一次段落级输出，150ms 让短回复也不至于等太久；任一条件到点即落库，
+ * 所以实时性由时间保证、日志行数由上界保证。
+ */
+const CHUNK_COALESCING = { maxChars: 512, maxDelayMs: 150 } as const
+
 export class ReactLoopAgent implements Agent {
   readonly inbox: Inbox
   private phase: Phase
@@ -342,16 +351,27 @@ export class ReactLoopAgent implements Agent {
       )
       const assembler = new BlockAssembler()
       const chunkSeqs: number[] = []
+      // 分片合并：日志行数由合并阈值决定，而不是模型的吐字节奏（见 chunk-coalescer.ts）。
+      // 合并发生在写入会话日志之前，seq 因此仍然连续，历史与回放不需要认识这件事。
+      const coalescer = new ChunkCoalescer(CHUNK_COALESCING)
+      const record = (chunks: readonly StreamChunk[]): void => {
+        for (const chunk of chunks)
+          chunkSeqs.push(this.session.append('assistant/chunk', { turn, step, chunk }).seq)
+      }
       try {
         const stream = preparedCall?.stream(request) ?? this.loopCtx.llm.stream(request)
         signal.throwIfAborted()
         for await (const chunk of stream) {
           signal.throwIfAborted()
-          chunkSeqs.push(this.session.append('assistant/chunk', { turn, step, chunk }).seq)
+          // assembler 仍然处理每一个原始分片：它还原的是消息内容，与日志粒度无关。
           assembler.push(chunk)
+          record(coalescer.push(chunk))
         }
+        record(coalescer.flush())
         signal.throwIfAborted()
       } catch (error: unknown) {
+        // 中断/异常也把已缓冲的增量落库：那部分文本模型已经生成、用户也已经在流里看到。
+        record(coalescer.flush())
         if (signal.aborted) {
           const content = assembler.interruptedBlocks()
           if (content.length > 0) {
