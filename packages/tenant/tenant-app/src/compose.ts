@@ -24,6 +24,7 @@ import type { SandboxLeasePort } from '@deepseek-ai/dsh-container-k8s'
 import { ContainerSubprocessRuntime } from '@deepseek-ai/dsh-subprocess-container'
 import { ContainerFileSystem } from '@deepseek-ai/dsh-fs-container'
 import { PostgresSessionPersistence } from '@deepseek-ai/dsh-session-persistence-postgres'
+import SessionEventBusRedis from '@deepseek-ai/dsh-session-event-bus-redis'
 import { SPINE, workDir } from './spine.ts'
 import type { SpineRow } from './spine.ts'
 import { TenantMcpCallMeta } from './mcp-meta.ts'
@@ -287,6 +288,7 @@ interface StaticMount {
 /** 需要静态类型的那几块：类插件直接挂，配置来自租户配置的对应小节。 */
 function staticMounts(config: TenantAppConfig): readonly StaticMount[] {
   const sandbox = config.sandbox
+  const redisConfig = config.redis
   return [
     // 先挂日志导出器：它是整个进程唯一往标准输出写日志的那一块，晚于任何一块挂上，
     // 那些块在启动期记的行就只落在内存环形缓冲里，运维看不到。
@@ -345,6 +347,14 @@ function staticMounts(config: TenantAppConfig): readonly StaticMount[] {
         preparedSessionCacheSize: 32,
       }),
     },
+    // 跨副本实时流总线（执行/投递分离）：owner 落库后 XADD，任意副本 XREAD 投递。
+    // 配了 redis.url 才挂；不配则 mux 只投递本副本会话（单副本语义）。
+    ...redisConfig !== undefined
+      ? [{
+        id: 'session-event-bus-redis',
+        mount: async (ctx: Context) => ctx.plugin(SessionEventBusRedis, { url: redisConfig.url }),
+      }]
+      : [],
     { id: 'subprocess-container', mount: async ctx => ctx.plugin(ContainerSubprocessRuntime) },
     { id: 'fs-container', mount: async ctx => ctx.plugin(ContainerFileSystem) },
     {

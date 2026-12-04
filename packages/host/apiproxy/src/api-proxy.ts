@@ -9,6 +9,8 @@ import { homedir } from 'node:os'
 import { dirname } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
+import { REMOTE_EVENTS_SERVICE } from './remote-events.ts'
+import type { RemoteSessionEventBatch, RemoteSessionEventSource } from './remote-events.ts'
 import { currentSessionVisibility } from './session-visibility.ts'
 import type { SessionVisibility } from './session-visibility.ts'
 import type { Agent, ModelSelection, ModelSelectionRef, AgentOptions, AgentStatus } from '@deepseek-ai/dsh-agent'
@@ -821,6 +823,8 @@ export interface ApiProxyDefaults {
    * directory there instead of one path they all share.
    */
   cwd: string
+  /** Cross-replica event bus source; absent, the mux delivers only in-process sessions. */
+  remoteSessionEvents?: RemoteSessionEventSource
   /** Native open-with-default-application; injectable for carrier tests. */
   openPath?: (path: string, signal: AbortSignal) => Promise<void>
   /** Native text-editor handoff; injectable for settings-document tests. */
@@ -1533,6 +1537,23 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       ctx.agents.get(session.id),
     )
     const envelope = frame<MuxFrame>({ type: 'session/event', sessionId: session.id, event, ...view === undefined ? {} : { view } })
+    eventEnvelopes.set(event, envelope)
+    return envelope
+  }
+
+  /**
+   * Build or reuse the shared envelope for one cross-replica event delivered by
+   * the remote bus. The batch is the pairing window: a call announced by another
+   * replica pairs within the batches this replica receives.
+   * @param batch - the remote batch the event arrived in.
+   * @param event - one event of that batch.
+   * @returns the envelope every visible subscription receives.
+   */
+  function remoteEventEnvelope(batch: RemoteSessionEventBatch, event: SessionEvent): RpcRequest<MuxFrame> {
+    const cached = eventEnvelopes.get(event)
+    if (cached !== undefined) return cached
+    const view = viewFor(ctx, event, callId => backscanArgs(batch.events, callId), undefined)
+    const envelope = frame<MuxFrame>({ type: 'session/event', sessionId: batch.sessionId, event, ...view === undefined ? {} : { view } })
     eventEnvelopes.set(event, envelope)
     return envelope
   }
@@ -4749,6 +4770,20 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             }
           })],
         ]
+        // Cross-replica delivery: the remote event bus (Redis Stream) feeds events
+        // produced by other replicas. A session this replica produces locally is
+        // skipped here — the session/event listener above already delivers it.
+        const remote = defaults.remoteSessionEvents
+          ?? ctx.get(REMOTE_EVENTS_SERVICE as never) as RemoteSessionEventSource | undefined
+        if (remote !== undefined) {
+          disposers.push(remote.onEvents((batch: RemoteSessionEventBatch) => {
+            if (ctx.sessions.get(batch.sessionId) !== undefined) return
+            if (!queue.accepts(String(batch.sessionId))) return
+            for (const event of batch.events) {
+              queue.push(remoteEventEnvelope(batch, event))
+            }
+          }))
+        }
         return queue.iterate(signal, () => {
           muxQueues.delete(queue)
           for (const dispose of disposers) dispose()

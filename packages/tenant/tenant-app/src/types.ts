@@ -23,6 +23,12 @@ export interface DatabaseConfig {
   readonly connectionString: string
 }
 
+/** Redis 事件总线配置：执行/投递分离的跨副本实时流（Redis Stream）。不给则不挂总线，mux 只投递本副本会话。 */
+export interface RedisConfig {
+  /** Redis 连接串（如 redis://host:6379/0）。 */
+  readonly url: string
+}
+
 /** 凭据校验配置，对应 `ctx.tenantAuth` 的 JWT provider。 */
 export interface AuthConfig {
   /** 令牌的签发者（`iss`），必须匹配。 */
@@ -333,6 +339,8 @@ export interface TenantAppConfig {
   readonly http: HttpConfig
   /** 数据库配置。 */
   readonly database: DatabaseConfig
+  /** Redis 事件总线配置；不给则不启用跨副本实时流总线。 */
+  readonly redis?: RedisConfig
   /** 凭据校验配置。 */
   readonly auth: AuthConfig
   /** 管理面配置。 */

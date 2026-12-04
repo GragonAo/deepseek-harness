@@ -94,6 +94,10 @@ middleware:
       storage: 10Gi
       storageClass: rook-ceph-block
       resources: {}
+  # 跨副本实时流总线用的共享 Redis（执行/投递分离）。空则不启用，mux 只投递本副本会话。
+  # 跨命名空间写 <svc>.<ns>.svc.cluster.local；测试环境连 jeecg-test 的 jeecg-boot-redis（无密码）。
+  redis:
+    url: ""
 
 # -----------------------------------------------------------------------------
 # 沙箱（宿主为每次会话起的执行 Pod）

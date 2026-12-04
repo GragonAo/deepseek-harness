@@ -1759,5 +1759,12 @@ export class PersistenceCoordinator<TornMarker = unknown> {
     const cursor = state?.cursor ?? 0
     const fresh = batch.filter(e => e.seq >= cursor)
     await this.appendCore(id, fresh)
+    // Post-durability feed: the durable log now contains this batch, so a live
+    // bus may publish it as a subset of the log. Fire-and-forget; a listener
+    // failure never fails the committed append.
+    const session = this.ctx.sessions.get(id)
+    if (session !== undefined && fresh.length > 0) {
+      this.ctx.emit('session/committed', session, fresh)
+    }
   }
 }

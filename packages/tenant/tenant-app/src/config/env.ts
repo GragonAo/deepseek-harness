@@ -32,6 +32,7 @@ export function applyEnvOverrides(config: Record<string, unknown>, env: NodeJS.P
   set(['http', 'host'], env.DSH_TENANT_HTTP_HOST)
   set(['http', 'port'], env.DSH_TENANT_HTTP_PORT)
   set(['database', 'connectionString'], env.DSH_TENANT_POSTGRES_URL)
+  set(['redis', 'url'], env.DSH_TENANT_REDIS_URL)
   set(['auth', 'issuer'], env.DSH_TENANT_OIDC_ISSUER)
   set(['auth', 'audience'], env.DSH_TENANT_OIDC_AUDIENCE)
   set(['auth', 'verify', 'jwksUri'], env.DSH_TENANT_OIDC_JWKS_URI)

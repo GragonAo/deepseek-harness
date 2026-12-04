@@ -75,6 +75,19 @@ declare module '@deepseek-ai/cordis' {
      */
     'session/event'(this: Scoped<Session>, session: Session, event: SessionEvent): void
     /**
+     * Post-durability batch feed: emitted after a live batch is committed to the
+     * persistence backend, so a listener may publish the events to a live bus
+     * knowing the durable log already contains them (the bus is a subset of the
+     * log). Fire-and-forget; observer failures are logged and contained and never
+     * fail the committed append. A composition without a persistence backend
+     * emits nothing here.
+     * @param session - the session whose batch became durable.
+     * @param events - the committed batch, in seq order, exactly as recorded.
+     * @dshScopeScan unsupported
+     * @mode emit
+     */
+    'session/committed'(this: Scoped<Session>, session: Session, events: readonly SessionEvent[]): void
+    /**
      * Awaited parallel durability checkpoint: every listener runs and the
      * caller awaits all of them, with no waterfall veto. Scope-filtered dispatch
      * (`@deepseek-ai/dsh-scope`) reuses the session's owner scope.

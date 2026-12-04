@@ -363,6 +363,9 @@
       "path": "../session-persistence-postgres/tsconfig.json"
     },
     {
+      "path": "../session-event-bus-redis/tsconfig.json"
+    },
+    {
       "path": "../settings-tier/tsconfig.json"
     },
     {

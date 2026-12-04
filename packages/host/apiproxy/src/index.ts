@@ -17,6 +17,7 @@ import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type { ApiProxy } from './api/index.ts'
 import { createApiProxy, DEFAULT_COLD_BLANK_PROBE_MAX_BYTES } from './api-proxy.ts'
+import type { RemoteSessionEventSource } from './remote-events.ts'
 import {
   DEFAULT_SESSION_LOG_COMPRESSION_LEVEL,
   type SessionLogCompressionLevel,
@@ -52,6 +53,11 @@ export interface Config {
    * gives each session its own directory inside that container.
    */
   cwd?: string
+  /**
+   * Cross-replica event bus source (Redis Stream). Injected, the mux also delivers
+   * sessions produced by other replicas; absent, only in-process sessions.
+   */
+  remoteSessionEvents?: RemoteSessionEventSource
   /**
    * Whether this deployment can hand paths to a native desktop opener —
    * the `hasDocument` capability the agent-preset roster reports. Absent,
@@ -110,6 +116,8 @@ export class ApiProxyService extends Service implements ApiProxy {
     coldBlankProbeMaxBytes: z.natural().default(DEFAULT_COLD_BLANK_PROBE_MAX_BYTES),
     userQuestionsProvider: z.boolean().default(true),
     createProjectDirectory: z.boolean().default(true),
+    // Cross-replica event bus source: an injected object (not serializable, hence any).
+    remoteSessionEvents: z.any().default(undefined as unknown as RemoteSessionEventSource),
   })
 
   readonly sessions: ApiProxy['sessions']
@@ -130,6 +138,7 @@ export class ApiProxyService extends Service implements ApiProxy {
   constructor(ctx: Context, config: Config) {
     super(ctx, 'apiProxy')
     const api = createApiProxy(ctx, {
+      ...(config.remoteSessionEvents === undefined ? {} : { remoteSessionEvents: config.remoteSessionEvents }),
       defaultModelSelection: () => ctx.agentDefaultModel.currentSelection(),
       saveDefaultModelSelection: selection => ctx.agentDefaultModel.saveSelection(selection),
       cwd: config.cwd ?? process.cwd(),

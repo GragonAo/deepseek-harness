@@ -81,13 +81,15 @@ export function parseConfig(configPath: string, text: string): Record<string, un
 export function validate(config: Record<string, unknown>): TenantAppConfig {
   const root = new Reader('配置', config)
   root.rejectUnknown([
-    'http', 'database', 'auth', 'admin', 'tenants', 'sandbox',
+    'http', 'database', 'redis', 'auth', 'admin', 'tenants', 'sandbox',
     'permissions', 'model', 'web', 'telemetry', 'surfaces', 'tools', 'files', 'plugins', 'mcpServers', 'mcpMeta', 'mcp',
     'log',
   ])
 
   const http = readHttp(root.child('http'))
   const database = { connectionString: root.child('database').string('connectionString') }
+  const redisReader = root.optionalChild('redis')
+  const redis = redisReader === undefined ? undefined : { url: redisReader.string('url') }
   const auth = readAuth(root.child('auth'))
   const admin = { scope: root.child('admin').string('scope') }
   const tenants = readTenants(root.child('tenants'))
@@ -108,6 +110,7 @@ export function validate(config: Record<string, unknown>): TenantAppConfig {
   return {
     http,
     database,
+    ...(redis !== undefined ? { redis } : {}),
     auth,
     admin,
     tenants,

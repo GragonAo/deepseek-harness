@@ -5,6 +5,12 @@ http:
 database:
   connectionString: postgres://{{ .Values.middleware.database.user }}:{{ .Values.middleware.database.password }}@{{ .Values.middleware.database.host }}:{{ .Values.middleware.database.port }}/{{ .Values.middleware.database.name }}
 
+{{- if .Values.middleware.redis.url }}
+# 跨副本实时流总线（执行/投递分离）：连共享 Redis。不配则 mux 只投递本副本会话。
+redis:
+  url: {{ .Values.middleware.redis.url | quote }}
+{{- end }}
+
 auth:
   issuer: mt-deploy
   verify:
