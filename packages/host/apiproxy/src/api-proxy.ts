@@ -2238,6 +2238,12 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         }
         if (live !== undefined) return live
 
+        // Heap-pressure safety net: bringing a cold session into memory loads its
+        // full log. Near the V8 heap limit, backpressure (wait for memory to free)
+        // rather than risk exhausting it; absent the guard, admission is unconditional.
+        const memoryGuard = ctx.get('memoryGuard') as { admit: () => Promise<void> } | undefined
+        await memoryGuard?.admit()
+
         const persistence = checkPersistedIdentity ? ctx.get('sessionPersistence') : undefined
         // Point lookup: existence plus the header without scanning the catalog.
         const stored = persistence === undefined

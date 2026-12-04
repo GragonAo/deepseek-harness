@@ -366,6 +366,9 @@
       "path": "../session-event-bus-redis/tsconfig.json"
     },
     {
+      "path": "../../guard/memory-guard/tsconfig.json"
+    },
+    {
       "path": "../settings-tier/tsconfig.json"
     },
     {

@@ -96,6 +96,8 @@ import type {} from '@deepseek-ai/dsh-tool-subagent-report'
 import type {} from '@deepseek-ai/dsh-workflow-container'
 import type {} from '@deepseek-ai/dsh-tool-workflow'
 import type {} from '@deepseek-ai/dsh-tool-call-timeout-policy'
+import type {} from '@deepseek-ai/dsh-memory-guard'
+import type {} from '@deepseek-ai/dsh-session-event-bus-redis'
 import type {} from '@deepseek-ai/dsh-spill-local'
 import type {} from '@deepseek-ai/dsh-spill-policy'
 import type {} from '@deepseek-ai/dsh-session-checkpoint-policy'
@@ -221,6 +223,8 @@ export const SPINE_MODULES = [
   '@deepseek-ai/dsh-workflow-container',
   '@deepseek-ai/dsh-tool-workflow',
   '@deepseek-ai/dsh-tool-call-timeout-policy',
+  '@deepseek-ai/dsh-memory-guard',
+  '@deepseek-ai/dsh-session-event-bus-redis',
   '@deepseek-ai/dsh-spill-local',
   '@deepseek-ai/dsh-spill-policy',
   '@deepseek-ai/dsh-session-checkpoint-policy',

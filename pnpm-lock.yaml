@@ -4920,6 +4920,19 @@ importers:
         specifier: workspace:^
         version: link:../../core/tools
 
+  packages/guard/memory-guard:
+    dependencies:
+      '@deepseek-ai/schemastery':
+        specifier: link:../../../vendor/schemastery
+        version: link:../../../vendor/schemastery
+    devDependencies:
+      '@deepseek-ai/cordis':
+        specifier: workspace:^
+        version: link:../../../vendor/cordis
+      '@deepseek-ai/dsh-invariants':
+        specifier: workspace:^
+        version: link:../../runtime-diagnostics/invariants
+
   packages/guard/repeat-tool-reminder:
     dependencies:
       '@deepseek-ai/schemastery':
@@ -8833,6 +8846,9 @@ importers:
       '@deepseek-ai/dsh-mcp-servers-postgres':
         specifier: workspace:^
         version: link:../../mcp/mcp-servers-postgres
+      '@deepseek-ai/dsh-memory-guard':
+        specifier: workspace:^
+        version: link:../../guard/memory-guard
       '@deepseek-ai/dsh-message-feedback':
         specifier: workspace:^
         version: link:../../feedback/message-feedback

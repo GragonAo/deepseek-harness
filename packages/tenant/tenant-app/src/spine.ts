@@ -338,6 +338,8 @@ export const SPINE: readonly SpineRow[] = [
   { id: 'workflow-container', module: '@deepseek-ai/dsh-workflow-container', config: () => ({ provider: 'spawn' }) },
   { id: 'tool-workflow', module: '@deepseek-ai/dsh-tool-workflow' },
   { id: 'timeout-policy', module: '@deepseek-ai/dsh-tool-call-timeout-policy' },
+  // 堆压准入保命闸：近 V8 堆上限时对新会话入内存背压（宁可慢），防并发长会话 OOM。
+  { id: 'memory-guard', module: '@deepseek-ai/dsh-memory-guard', config: () => ({ heapFraction: 0.9, pollMs: 200, admitTimeoutMs: 10000 }) },
   { id: 'spill-local', module: '@deepseek-ai/dsh-spill-local' },
   { id: 'spill-policy', module: '@deepseek-ai/dsh-spill-policy', config: () => ({ maxInlineBytes: 50000 }) },
   { id: 'session-checkpoint-policy', module: '@deepseek-ai/dsh-session-checkpoint-policy' },
