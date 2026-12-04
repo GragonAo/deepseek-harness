@@ -229,7 +229,7 @@ export const SPINE: readonly SpineRow[] = [
   { id: 'storage-json', module: '@deepseek-ai/dsh-storage-json', disabled: '租户存储后端是 PostgreSQL，JSON 文件形态是单机形态' },
   { id: 'storage-domain', module: '@deepseek-ai/dsh-storage-domain', config: () => ({ backend: 'postgres' }) },
   { id: 'storage-postgres', module: '@deepseek-ai/dsh-storage-postgres', config: config => ({ connectionString: config.database.connectionString }) },
-  { id: 'workspace', module: '@deepseek-ai/dsh-workspace' },
+  { id: 'workspace', module: '@deepseek-ai/dsh-workspace', config: () => ({ maxLoadedPartitions: 16 }) },
   { id: 'message-feedback', module: '@deepseek-ai/dsh-message-feedback', disabled: '消息反馈由浏览器界面收集，租户服务没有该界面' },
   { id: 'plugin-inventory', module: '@deepseek-ai/dsh-host-plugin-inventory' },
   {

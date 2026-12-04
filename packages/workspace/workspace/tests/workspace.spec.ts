@@ -254,7 +254,7 @@ class PartitionMemoryBackend implements StorageBackend {
 }
 
 /** Boot the registry over the partition-keyed backend, with no partition in scope. */
-async function partitionHarness(media?: PartitionMedia) {
+async function partitionHarness(media?: PartitionMedia, config?: { maxLoadedPartitions?: number }) {
   const ctx = new Context()
   const scope = new TestPartitionScope(ctx, undefined)
   await ctx.plugin(Storage)
@@ -267,7 +267,7 @@ async function partitionHarness(media?: PartitionMedia) {
   const load = vi.fn(() => { throw new Error('event bodies must not be loaded') })
   const inspect = vi.fn(() => { throw new Error('event bodies must not be inspected') })
   ctx.provide('sessionPersistence', { isDeleted: () => false, list, load, inspect } as never)
-  const fiber = await ctx.plugin(WorkspaceRegistry)
+  const fiber = await ctx.plugin(WorkspaceRegistry, config)
   return {
     ctx,
     scope,
@@ -1294,5 +1294,48 @@ describe('partition-scoped registry', () => {
     })
     expect(tenantNeighbour).toEqual({ list: [], archived: [] })
     await restarted.fiber.dispose()
+  })
+
+  it('evicts the least recently used partition past the loaded budget and reloads it durably', async () => {
+    const dirA = await makeDir('lru-a')
+    const dirB = await makeDir('lru-b')
+    const dirC = await makeDir('lru-c')
+    const { scope, registry, fiber } = await partitionHarness(undefined, { maxLoadedPartitions: 2 })
+    const loaded = () => (registry as unknown as { partitions: Map<unknown, unknown> }).partitions.size
+
+    await scoped(scope, 'acme', 'user-1', () => registry.create(dirA))
+    await scoped(scope, 'acme', 'user-2', () => registry.create(dirB))
+    expect(loaded()).toBe(2)
+    // Loading a third evicts the least recently used (acme/user-1), bounding memory.
+    await scoped(scope, 'globex', 'user-1', () => registry.create(dirC))
+    expect(loaded()).toBe(2)
+
+    // The evicted partition reloads from durable storage with its workspace intact.
+    const reloaded = await scoped(scope, 'acme', 'user-1', async () => {
+      await registry.ensureLoaded()
+      return registry.list()
+    })
+    expect(reloaded.map(workspace => workspace.path)).toEqual([await realpath(dirA)])
+    await fiber.dispose()
+  })
+
+  it('never evicts the ambient partition even at a budget of one', async () => {
+    const dirA = await makeDir('lru-ambient-a')
+    const dirB = await makeDir('lru-ambient-b')
+    const { scope, registry, fiber } = await partitionHarness(undefined, { maxLoadedPartitions: 1 })
+    const loaded = () => (registry as unknown as { partitions: Map<unknown, unknown> }).partitions.size
+
+    await scoped(scope, 'acme', 'user-1', () => registry.create(dirA))
+    expect(loaded()).toBe(1)
+    await scoped(scope, 'acme', 'user-2', () => registry.create(dirB))
+    expect(loaded()).toBe(1)
+    // Returning to acme/user-1 evicts user-2 but keeps the ambient partition loaded.
+    const back = await scoped(scope, 'acme', 'user-1', async () => {
+      await registry.ensureLoaded()
+      return registry.list()
+    })
+    expect(loaded()).toBe(1)
+    expect(back.map(workspace => workspace.path)).toEqual([await realpath(dirA)])
+    await fiber.dispose()
   })
 })

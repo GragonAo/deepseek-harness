@@ -20,6 +20,7 @@ import { randomUUID } from 'node:crypto'
 import { stat } from 'node:fs/promises'
 import { basename } from 'node:path'
 import { Context, Service } from '@deepseek-ai/cordis'
+import z from '@deepseek-ai/schemastery'
 import type { SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-persistence'
 import type { DomainGlobal, KvTable } from '@deepseek-ai/dsh-storage-domain'
@@ -87,6 +88,17 @@ interface BootstrapGroup {
   readonly newestAt: number
 }
 
+/** Registry configuration. */
+export interface Config {
+  /**
+   * Maximum request partitions kept loaded at once. Loading another partition
+   * past this budget evicts the least recently used one and closes its domain;
+   * a later use reloads it from durable storage. Bounds the memory held by
+   * per-(tenant, user) registry state in a many-user deployment.
+   */
+  maxLoadedPartitions?: number
+}
+
 /** The registry's mutable state for one request partition (or the partitionless state). */
 interface PartitionState {
   table: KvTable<WorkspaceId, WorkspaceRecord>
@@ -98,6 +110,8 @@ interface PartitionState {
   invalidSessionPaths: Map<SessionId, string>
   host: WorkspaceEntityHost
   operationTail: Promise<void>
+  /** Close this partition's domain (idempotent; drains queued writes). */
+  close: () => Promise<void>
 }
 
 const sameIds = (left: readonly WorkspaceId[], right: readonly WorkspaceId[]): boolean =>
@@ -118,14 +132,18 @@ const compareHeaders = (left: SessionHeader, right: SessionHeader): number =>
 export class WorkspaceRegistry extends Service {
   static inject = ['storageDomain', 'sessionPersistence']
 
-  /** Per-partition registry state, keyed by request-partition key (`undefined` for the partitionless state). */
+  static Config: z<Config> = z.object({
+    maxLoadedPartitions: z.natural().min(1).default(16),
+  })
+
+  /** Per-partition registry state, keyed by request-partition key; Map order is the eviction order (LRU first). */
   private readonly partitions = new Map<string | undefined, PartitionState>()
   /** In-flight per-partition initializations, memoized so concurrent first accesses share one open. */
   private readonly pending = new Map<string | undefined, Promise<PartitionState>>()
   /** Set once `[Service.init]` completes; a registry that never started rejects like before. */
   private started = false
 
-  constructor(ctx: Context) {
+  constructor(ctx: Context, private readonly config: Config = {}) {
     super(ctx, 'workspaceRegistry')
   }
 
@@ -137,6 +155,25 @@ export class WorkspaceRegistry extends Service {
    * Any other failure (including single-partition bootstrap failures) propagates.
    */
   protected async [Service.init](): Promise<void> {
+    // One fiber-scoped disposer closes every loaded partition (and any in-flight
+    // open) on teardown; eviction closes individual domains earlier. Domain.close
+    // is idempotent and drains queued writes, so the two paths never double-free.
+    this.ctx.effect(() => () => {
+      const held = [...this.partitions.values()]
+      this.partitions.clear()
+      for (const state of held) {
+        void state.close().catch((error: unknown) => {
+          this.ctx.logger.warn(`workspace registry: closing a partition's domain failed: ${String(error)}`)
+        })
+      }
+      const opening = [...this.pending.values()]
+      this.pending.clear()
+      for (const promise of opening) {
+        void promise.then(state => state.close()).catch((error: unknown) => {
+          this.ctx.logger.warn(`workspace registry: closing an opening partition's domain failed: ${String(error)}`)
+        })
+      }
+    }, 'workspace.domainClose')
     this.started = true
     try {
       await this.initializePartition(this.currentKey())
@@ -387,16 +424,51 @@ export class WorkspaceRegistry extends Service {
   private async ensurePartitionState(): Promise<PartitionState> {
     const key = this.currentKey()
     const existing = this.partitions.get(key)
-    if (existing !== undefined) return existing
+    if (existing !== undefined) {
+      // Re-insert: Map iteration order is the eviction order (LRU first).
+      this.partitions.delete(key)
+      this.partitions.set(key, existing)
+      return existing
+    }
     if (!this.started) throw new Error('workspace registry is not started yet')
     const inflight = this.pending.get(key)
-    if (inflight !== undefined) return await inflight
+    if (inflight !== undefined) {
+      const state = await inflight
+      await this.evict(key)
+      return state
+    }
     const init = this.initializePartition(key)
     this.pending.set(key, init)
     try {
-      return await init
+      const state = await init
+      await this.evict(key)
+      return state
     } finally {
       this.pending.delete(key)
+    }
+  }
+
+  /**
+   * Close the least recently used partitions until the loaded budget holds,
+   * never the partition the caller is about to use. A partition's queued
+   * mutations drain before its domain closes, so eviction loses no write; the
+   * durable state reloads on the partition's next use.
+   * @param current - the partition key that must stay loaded.
+   */
+  private async evict(current: string | undefined): Promise<void> {
+    const budget = this.config.maxLoadedPartitions ?? 16
+    for (const key of [...this.partitions.keys()]) {
+      if (this.partitions.size <= budget) return
+      if (key === current) continue
+      const state = this.partitions.get(key)
+      this.partitions.delete(key)
+      if (state === undefined) continue
+      await state.operationTail.catch(() => {
+        // A failed mutation already surfaced to its caller; eviction still closes.
+      })
+      await state.close().catch((error: unknown) => {
+        this.ctx.logger.warn(`workspace registry: closing an evicted partition's domain failed: ${String(error)}`)
+      })
     }
   }
 
@@ -407,7 +479,6 @@ export class WorkspaceRegistry extends Service {
    */
   private async initializePartition(key: string | undefined): Promise<PartitionState> {
     const domain = await this.ctx.storageDomain.open(workspaceDomainSpec)
-    this.ctx.effect(() => () => domain.close(), 'workspace.domainClose')
     const state: PartitionState = {
       table: domain.table('workspaces'),
       global: domain.global,
@@ -426,6 +497,7 @@ export class WorkspaceRegistry extends Service {
         },
       },
       operationTail: Promise.resolve(),
+      close: () => domain.close(),
     }
     this.partitions.set(key, state)
     try {
@@ -446,6 +518,9 @@ export class WorkspaceRegistry extends Service {
       return state
     } catch (error) {
       this.partitions.delete(key)
+      await domain.close().catch(() => {
+        // The bootstrap failure is the primary error; a close failure cannot mask it.
+      })
       throw error
     }
   }

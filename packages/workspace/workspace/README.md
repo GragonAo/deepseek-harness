@@ -26,6 +26,8 @@ In the tenant deployment (`dsh-tenant`) the registry keys its state by request p
 
 Create and delete persist an explicit pending-mutation marker before their record and order can diverge. Startup completes only the marked mutation, then clears the marker; an unmarked order/table mismatch remains unexplained corruption and fails loud. Deleting and re-registering the same path creates a fresh Workspace id and does not automatically re-adopt the retained Sessions.
 
+`Config.maxLoadedPartitions` (natural, min 1, default 16) bounds how many request partitions stay loaded at once, so a many-user deployment does not retain one live partition per user ever touched. The loaded partitions are ordered least-recently-used first; a hit re-inserts its key, and loading a partition past the budget evicts the coldest one — never the ambient partition the caller is about to use. Eviction drains the partition's queued mutations and closes its domain (idempotent, so it never double-frees with the fiber disposer); the durable state reloads on that partition's next use. An evicted partition projects empty until loaded again, exactly like a never-opened one.
+
 ## Model Experience
 
 ### Workspace records and session accounts
