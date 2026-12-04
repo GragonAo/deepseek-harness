@@ -212,6 +212,16 @@
               }
             }
           }
+        },
+        "redis": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "url": {
+              "type": "string",
+              "description": "共享 Redis 连接串；空则不启用跨副本实时流总线"
+            }
+          }
         }
       }
     },
