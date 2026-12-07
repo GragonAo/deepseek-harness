@@ -947,6 +947,9 @@ export class PersistenceCoordinator<TornMarker = unknown> {
    * Prepare and reserve the exact unpublished Session used by resume.
    * Revision retries converge once the durable log remains unchanged for one
    * read/check round trip; continuous external writers may delay completion.
+   * A concurrent publication that enters the session mid-read surfaces as the
+   * recoverable `cannot prepare … while it is live` signal (as the entry guards
+   * do), not a corruption error; a genuine cold-read failure still rejects.
    * @param id - persisted session to prepare.
    * @param signal - optional cancellation for reading and repair.
    * @returns an owned preparation released after publication or rollback.
@@ -963,7 +966,18 @@ export class PersistenceCoordinator<TornMarker = unknown> {
         () => this.serialize(id, () => this.prepareCore(id)),
         source => this.serialize(id, () => this.commitPrepared(source), signal),
         signal,
-      )
+      ).catch((error: unknown) => {
+        // A concurrent publication entered the session while prepareCore read the cold
+        // log; sessions.prepare then rejects the now-live id as "already exists", which
+        // prepareCore wraps as SessionPersistenceCorruptionError. That collision is a live
+        // race, not damage: surface the same recoverable signal the liveness guards above
+        // use, so agents.resume falls back to the live agent instead of failing the turn on
+        // a fatal corruption error (inspect/load already degrade this way via their catch).
+        if (this.ctx.sessions.get(id) !== undefined) {
+          throw new Error(`cannot prepare session "${id}" while it is live`)
+        }
+        throw error
+      })
       if (reservation === undefined) continue
       if (this.ctx.sessions.get(id) !== undefined) {
         this.preparations.release(reservation, false)

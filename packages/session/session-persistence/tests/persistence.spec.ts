@@ -4,7 +4,7 @@ import SessionStore, { Session, SessionId, isJsonValue } from '@deepseek-ai/dsh-
 import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
 import {
   DEFAULT_PREPARED_SESSION_CACHE_SIZE, DEFAULT_WRITE_BATCH_MAX_DELAY_MS, MAX_WRITE_BATCH_DELAY_MS,
-  SessionPersistence, SessionPersistenceRevision, PersistenceCoordinator,
+  SessionPersistence, SessionPersistenceRevision, SessionPersistenceCorruptionError, PersistenceCoordinator,
   type PersistenceBackend, type SessionPersistenceSnapshot, type StoredPrefix, type StoredSuffix,
 } from '../src/index.ts'
 import { runPersistenceContract, meta, oneTurnLog, appendLog } from './contract.ts'
@@ -618,6 +618,72 @@ describe('PersistenceCoordinator session preparations', () => {
         .resolves.toMatchObject({ meta: { id: failedInspectId } })
       failedInspectGet.mockRestore()
     } finally {
+      await fiber.dispose()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('prepare surfaces a live collision during the cold read as the recoverable live signal, not corruption', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    const backend = new ControlledBackend()
+    const id = SessionId('prepare-live-collision')
+    backend.store.set(id, { meta: meta(id), events: oneTurnLog() })
+    let coordinator!: PersistenceCoordinator<never>
+    const fiber = await ctx.plugin(Object.assign((inner: Context) => {
+      coordinator = new PersistenceCoordinator(inner, backend)
+    }, { inject: ['sessions'] }))
+    const preparations = (coordinator as unknown as {
+      preparations: { reserve: (...args: unknown[]) => Promise<unknown> }
+    }).preparations
+    // A concurrent publication entered the session while prepareCore read the cold log:
+    // sessions.prepare rejects the now-live id and prepareCore wraps it as corruption.
+    const collision = new SessionPersistenceCorruptionError(
+      `stored session "${id}" failed validation: Error: session "${id}" already exists`,
+      { cause: new Error(`session "${id}" already exists`) })
+    const reserve = vi.spyOn(preparations, 'reserve').mockRejectedValueOnce(collision)
+    const live = Session.create(id, oneTurnLog(), meta(id))
+    // The entry liveness guard sees cold; the catch re-check sees the live publication.
+    const get = vi.spyOn(ctx.sessions, 'get')
+      .mockReturnValueOnce(undefined)
+      .mockReturnValue(live)
+
+    try {
+      const error = await coordinator.prepare(id).then(() => undefined, (e: unknown) => e)
+      expect(error).toBeInstanceOf(Error)
+      expect((error as Error).message).toMatch(/while it is live/)
+      expect((error as Error).message).not.toMatch(/failed validation/)
+      expect(error).not.toBeInstanceOf(SessionPersistenceCorruptionError)
+    } finally {
+      get.mockRestore()
+      reserve.mockRestore()
+      await fiber.dispose()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('prepare still propagates a genuine cold-read failure when no live session appears', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    const backend = new ControlledBackend()
+    const id = SessionId('prepare-genuine-corruption')
+    backend.store.set(id, { meta: meta(id), events: oneTurnLog() })
+    let coordinator!: PersistenceCoordinator<never>
+    const fiber = await ctx.plugin(Object.assign((inner: Context) => {
+      coordinator = new PersistenceCoordinator(inner, backend)
+    }, { inject: ['sessions'] }))
+    const preparations = (coordinator as unknown as {
+      preparations: { reserve: (...args: unknown[]) => Promise<unknown> }
+    }).preparations
+    const corruption = new SessionPersistenceCorruptionError(`stored session "${id}" failed validation: torn header`, { cause: new Error('torn header') })
+    const reserve = vi.spyOn(preparations, 'reserve').mockRejectedValueOnce(corruption)
+    const get = vi.spyOn(ctx.sessions, 'get').mockReturnValue(undefined)
+
+    try {
+      await expect(coordinator.prepare(id)).rejects.toBeInstanceOf(SessionPersistenceCorruptionError)
+    } finally {
+      get.mockRestore()
+      reserve.mockRestore()
       await fiber.dispose()
       await ctx.fiber.dispose()
     }

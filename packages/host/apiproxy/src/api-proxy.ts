@@ -44,6 +44,8 @@ import type {} from '@deepseek-ai/dsh-tools'
 import { McpServerRevisionConflict, mountNameFor, probeMcpServer } from '@deepseek-ai/dsh-mcp-servers'
 import type { ExternalMcpServerRecord, McpServerOrigin, McpServerStore } from '@deepseek-ai/dsh-mcp-servers'
 import { currentPartition } from '@deepseek-ai/dsh-partition-scope'
+import { currentTenant, currentUser, runWithTenant, runWithUser } from '@deepseek-ai/dsh-tenant'
+import type { Tenant, UserId } from '@deepseek-ai/dsh-tenant'
 import type {
   ApiProxy, ConfigurableProviderView, CredentialView, GoalRef, HistoryEntry, HostFrame,
   ManagedProviderModelView, ManagedProviderRowView, ManagedProviderView,
@@ -1501,6 +1503,17 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
   const agentHandles = new Map<SessionId, AgentHandle>()
   const agentLastUsed = new Map<SessionId, number>()
   const agentEvictions = new Map<SessionId, Promise<void>>()
+  // The (tenant, user) authority each live agent was created/resumed under. The idle reaper
+  // disposes outside any request scope, so teardown's tenant-scoped durable writes (the
+  // projection-cache detach checkpoint, persistence retirement) would fail closed with
+  // NO_TENANT_IN_SCOPE. Re-enter the captured authority around dispose so those writes resolve
+  // the session's own tenant/user instead of the absent ambient request scope.
+  const agentScopes = new Map<SessionId, { tenant: Tenant; user: UserId }>()
+  const rememberAgentScope = (sessionId: SessionId): void => {
+    const tenant = currentTenant()
+    const user = currentUser()
+    if (tenant !== undefined && user !== undefined) agentScopes.set(sessionId, { tenant, user })
+  }
   const agentIdleTimeoutMs = defaults.agentIdleTimeoutMs ?? 0
   if (agentIdleTimeoutMs > 0) {
     const reapIntervalMs = defaults.agentReapIntervalMs ?? 60_000
@@ -1513,12 +1526,17 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           if (now - (agentLastUsed.get(id) ?? now) < agentIdleTimeoutMs) continue
           // Mark before disposing so a concurrent ensureSession waits for the
           // teardown and then resumes from persistence instead of racing it.
-          const eviction = handle.dispose().catch((error: unknown) => {
+          const scope = agentScopes.get(id)
+          const dispose = scope === undefined
+            ? handle.dispose()
+            : runWithTenant(scope.tenant, () => runWithUser(scope.user, () => handle.dispose()))
+          const eviction = dispose.catch((error: unknown) => {
             ctx.logger.warn(`api-proxy: idle agent "${id}" eviction failed: ${String(error)}`)
           }).finally(() => {
             agentHandles.delete(id)
             agentLastUsed.delete(id)
             agentEvictions.delete(id)
+            agentScopes.delete(id)
           })
           agentEvictions.set(id, eviction)
         }
@@ -1554,6 +1572,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     openCalls.delete(session.id)
     agentHandles.delete(session.id)
     agentLastUsed.delete(session.id)
+    agentScopes.delete(session.id)
   }), 'api-proxy: open tool-call pairing release')
 
   /**
@@ -2325,6 +2344,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           })
           agentHandles.set(sessionId, handle)
           agentLastUsed.set(sessionId, Date.now())
+          rememberAgentScope(sessionId)
           return handle.agent
         }
 
@@ -2345,6 +2365,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         })
         agentHandles.set(sessionId, handle)
         agentLastUsed.set(sessionId, Date.now())
+        rememberAgentScope(sessionId)
         return handle.agent
       })().catch((error: unknown) => {
         // Another Host entry path may have published the same identity while

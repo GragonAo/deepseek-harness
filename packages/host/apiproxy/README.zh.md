@@ -4,6 +4,8 @@
 
 所有客户端共用的 API 网关由三部分组成：TypeScript API 约定（`src/api/`，不依赖 Node，可从浏览器导入）、fetch 载体对（`src/fetch/`：宿主侧的 `toFetchHandler`，以及客户端侧的 `AbstractApiClient` 与平台子类）和宿主侧实现（`src/api-proxy.ts`：`createApiProxy` 加上默认导出的 `ApiProxyService` 网关插件，其配置为 `{cwd?, nativeOpen?, sessionExportCompressionLevel?, coldBlankProbeMaxBytes?}`，提供 `ctx.apiProxy`），外加一个 [`src/openapi.ts`](src/openapi.ts) 生成器，它把每个一元 RPC 路由投影成一份 OpenAPI 3.1 文档（`generateOpenApiDocument`），供载体在 Swagger UI 后提供。该包不注册任何路由；HTTP 等载体自行包装 `ctx.apiProxy`。随发行版交付的 Web 组合位于 [`packages/bundle/web-app/cordis.patch.yml`](../../bundle/web-app/cordis.patch.yml)，其默认 Agent（智能体）模型选择属于 base 组合包中的 [`@deepseek-ai/dsh-agent-default-model`](../../core/agent-default-model/README.md)。
 
+两道内存稳定机制守护网关创建的活 agent。`agentIdleTimeoutMs`（0 禁用；租户 spine 设 5 分钟）驱逐空闲超预算的 agent：reaper 每 `agentReapIntervalMs`（默认 60 秒）扫描一次，经标准有序 teardown 处置空闲 handle，把会话 detach 转冷以释放其日志；下一条 prompt 从持久化恢复它。正在跑的 agent 永不被驱逐，驱逐中途到达的 prompt 等 teardown 完成后再恢复。reaper 在任何请求作用域之外处置，因此它重进 `ensureSession` 创建/恢复该 agent 时捕获的 `(tenant, user)` 权威（`handle.dispose()` 外包 `runWithTenant`/`runWithUser`）；teardown 的租户级持久写（投影缓存 detach 检查点）遂解析到会话自身的权威，而非以 `NO_TENANT_IN_SCOPE` 失败关闭。无租户作用域的组合处置照旧。把冷会话带入内存前，`ensureSession` 还在场时咨询 `ctx.memoryGuard`（[`dsh-memory-guard`](../../guard/memory-guard/README.md) 堆压闸门），在接近 V8 堆上限时背压。见[空闲 agent 驱逐](../../../.agents/notes/implemented/architecture/2026-12-04-idle-agent-eviction.md)与[堆压准入](../../../.agents/notes/implemented/architecture/2026-12-04-heap-pressure-admission-gate.md)决策。
+
 ## 共享 Agent 默认值（`agent-default-model` Settings 分节）
 
 `ApiProxyService` 消费 `ctx.agentDefaultModel`；它不持有提供方／模型配置或 Settings 分节。共享服务在 `agent-default-model` 下注册 `{provider, model, reasoningEffort?}`：base 组合包的组合条目是底层，`settings.yaml` 把用户选择叠加其上。
