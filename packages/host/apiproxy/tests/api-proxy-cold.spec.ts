@@ -158,6 +158,56 @@ describe('sessions.list cold merge', () => {
     expect(readFrom).not.toHaveBeenCalled()
   })
 
+  it('cold running comes from the cross-replica turn activity record, not this replica\'s memory', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(UserQuestionService)
+    const metas = [header('busy-cold', 100), header('idle-cold', 200)]
+    // 持有副本的心跳把「轮次进行中」写成库里的事实；本副本没加载这两条会话，
+    // 但 runningAmong 答得出谁在跑——多副本下随机落到哪个副本都该答对。
+    const runningAmong = vi.fn(async (ids: readonly SessionId[]) => {
+      expect([...ids].sort()).toEqual([sid('busy-cold'), sid('idle-cold')].sort())
+      return new Set([sid('busy-cold')])
+    })
+    ctx.provide('sessionPersistence', {
+      isDeleted: () => false,
+      list: () => Promise.resolve(metas),
+      locate: () => undefined,
+      runningAmong,
+    } as never)
+    ctx.provide('sessionProjectionCache', { coldSnapshot: () => Promise.resolve(undefined) } as never)
+    const api = createApiProxy(ctx, { defaultModelSelection: () => ({ provider: 'p', model: 'm' }), cwd: '/tmp' })
+
+    const response = await api.sessions.list(request({}))
+    expect(response.result.ok).toBe(true)
+    if (!response.result.ok) throw new Error('unreachable')
+    const byId = Object.fromEntries(response.result.value.items.map(item => [item.sessionId, item]))
+    expect(byId['busy-cold']).toMatchObject({ running: true })
+    expect(byId['idle-cold']).toMatchObject({ running: false })
+    expect(runningAmong).toHaveBeenCalledOnce()
+  })
+
+  it('index-page cold rows also pick up the turn activity record', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(UserQuestionService)
+    const listIndexPage = vi.fn(async () => [
+      { id: sid('idx-busy'), createdAt: 100, updatedAt: 900, started: true, cwd: '/proj' },
+      { id: sid('idx-idle'), createdAt: 200, updatedAt: 800, started: true, cwd: '/proj' },
+    ])
+    const runningAmong = vi.fn(async () => new Set([sid('idx-busy')]))
+    ctx.provide('sessionPersistence', { isDeleted: () => false, listIndexPage, runningAmong } as never)
+    ctx.provide('sessionProjectionCache', { cachedSnapshot: () => Promise.resolve(undefined) } as never)
+    const api = createApiProxy(ctx, { defaultModelSelection: () => ({ provider: 'p', model: 'm' }), cwd: '/tmp' })
+
+    const response = await api.sessions.list(request({}))
+    expect(response.result.ok).toBe(true)
+    if (!response.result.ok) throw new Error('unreachable')
+    const byId = Object.fromEntries(response.result.value.items.map(item => [item.sessionId, item]))
+    expect(byId['idx-busy']).toMatchObject({ running: true })
+    expect(byId['idx-idle']).toMatchObject({ running: false })
+  })
+
   it('caps the answer before enriching, so a large case costs the limit, not the case', async () => {
     const ctx = new Context()
     await ctx.plugin(SessionStore)

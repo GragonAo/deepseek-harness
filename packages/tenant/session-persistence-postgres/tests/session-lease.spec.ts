@@ -73,6 +73,53 @@ describe('SessionLeaseClient', () => {
   })
 })
 
+describe('SessionLeaseClient 轮次活性', () => {
+  it('renewTurn 续约并刷新轮次标记，持有者与代数都要对上', async () => {
+    const ok = new RecordingExecutor().on(`UPDATE ${SESSION_LEASE_TABLE}`, () => [{ generation: 2 }])
+    await expect(new SessionLeaseClient(ok).renewTurn('s1', 'host-a', 2)).resolves.toBe(true)
+    const call = ok.calls[0]!
+    expect(call.text).toContain('turn_heartbeat_at = now()')
+    expect(call.text).toContain('owner_pod = $2 AND generation = $3')
+    expect(call.text).toContain('expires_at > now()')
+    expect(call.values).toEqual(['s1', 'host-a', 2, 30])
+  })
+
+  it('renewTurn 写入权已丢时返回 false —— 调用方停止心跳', async () => {
+    const lost = new RecordingExecutor().on(`UPDATE ${SESSION_LEASE_TABLE}`, () => [])
+    await expect(new SessionLeaseClient(lost).renewTurn('s1', 'host-a', 1)).resolves.toBe(false)
+  })
+
+  it('clearTurn 只清标记不删租约（会话仍 attached，写入权保留）', async () => {
+    const exec = new RecordingExecutor().on(`UPDATE ${SESSION_LEASE_TABLE}`, () => [{ session_id: 's1' }])
+    await expect(new SessionLeaseClient(exec).clearTurn('s1', 'host-a', 2)).resolves.toBe(true)
+    const call = exec.calls[0]!
+    expect(call.text).toContain('SET turn_heartbeat_at = NULL')
+    expect(call.text).not.toContain('DELETE')
+    expect(call.text).toContain('owner_pod = $2 AND generation = $3')
+  })
+
+  it('runningAmong 空数组直接回空集，不发查询', async () => {
+    const exec = new RecordingExecutor()
+    await expect(new SessionLeaseClient(exec).runningAmong([])).resolves.toEqual(new Set())
+    expect(exec.calls).toHaveLength(0)
+  })
+
+  it('runningAmong 只认标记新鲜且租约未过期的行', async () => {
+    const exec = new RecordingExecutor().on(`SELECT session_id FROM ${SESSION_LEASE_TABLE}`, () => [
+      { session_id: 's1' },
+      { session_id: 's3' },
+    ])
+    const running = await new SessionLeaseClient(exec).runningAmong(['s1', 's2', 's3'])
+    expect(running).toEqual(new Set(['s1', 's3']))
+    const call = exec.calls[0]!
+    expect(call.text).toContain('session_id = ANY($1)')
+    expect(call.text).toContain('turn_heartbeat_at IS NOT NULL')
+    expect(call.text).toContain('turn_heartbeat_at > now() - make_interval(secs => $2)')
+    expect(call.text).toContain('expires_at > now()')
+    expect(call.values).toEqual([['s1', 's2', 's3'], 30])
+  })
+})
+
 describe('PostgresSchema.ensureSessionLease', () => {
   it('幂等建表与过期索引，只发一次', async () => {
     const exec = new RecordingExecutor()
@@ -82,5 +129,13 @@ describe('PostgresSchema.ensureSessionLease', () => {
     const texts = exec.calls.map(c => c.text)
     expect(texts.filter(t => t.includes(`CREATE TABLE IF NOT EXISTS ${SESSION_LEASE_TABLE}`))).toHaveLength(1)
     expect(texts.filter(t => t.includes(`${SESSION_LEASE_TABLE}_expiry`))).toHaveLength(1)
+  })
+
+  it('建表带轮次心跳列，已部署的旧表幂等补列', async () => {
+    const exec = new RecordingExecutor()
+    await new PostgresSchema(exec).ensureSessionLease()
+    const texts = exec.calls.map(c => c.text)
+    expect(texts.some(t => t.includes('turn_heartbeat_at timestamptz'))).toBe(true)
+    expect(texts.filter(t => t.includes(`ALTER TABLE ${SESSION_LEASE_TABLE} ADD COLUMN IF NOT EXISTS turn_heartbeat_at`))).toHaveLength(1)
   })
 })

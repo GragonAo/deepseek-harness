@@ -25,6 +25,9 @@
 | `list(signal?): Promise<SessionHeader[]>` | 从元数据轻量列出，不解析完整日志。可选信号取消后端列表工作。零事件延迟实体化会话不在 `list` 中。 |
 | `listSnapshots(signal?): Promise<SessionPersistenceSnapshot[]>` | 返回轻量元数据和每份日志一个不透明、带品牌类型的修订值，不加载事件日志。日志及其后端存储不变时，修订保持相等；append 或变更性 load 修复后会改变；不会仅因两个存储使用相同本地计数器而冲突。可选信号请求取消后端发现工作；第一方后端会先等待所有已启动的列出工作结束，再予以拒绝，因此调用返回拒绝时，相关工作已完全停稳。 |
 | `snapshot(id, signal?): Promise<SessionPersistenceSnapshot \| undefined>` | 点查一个会话的 header 与修订值，不读其事件日志；结果与 `listSnapshots` 中对应条目相等。不存在的 id 答 `undefined`。默认实现过滤 `listSnapshots`；带元数据索引的后端将其覆写为单行读取，因此大存储上的存在性检查不必付出全量列出的代价。 |
+| `heartbeatTurn(id): Promise<void>` | 轮次运行期间刷新跨副本的「轮次进行中」活性记录，覆盖没有事件写入的静默窗口。宿主在 running 翻转时与定时器上调用。没有跨副本活性记录的后端缺省为 no-op。 |
+| `clearTurnHeartbeat(id): Promise<void>` | 轮次结束时清除活性记录，使已结束的会话不会在记录的 TTL 内被读成在跑。缺省 no-op，与 `heartbeatTurn` 成对。 |
+| `runningAmong(ids): Promise<ReadonlySet<SessionId>>` | 从持久的跨副本状态回答哪些会话正在跑轮次；崩溃持有者的记录会过期，答案无需联系持有者即可自愈。缺省返回空集。 |
 
 ## 每个后端必须遵守的不变量
 
@@ -66,6 +69,8 @@
 | `close?()` | 可选生命周期拆卸（例如关闭 db 句柄），在 dispose drain 后等待其完成。 |
 
 协调器断言已存储 id，并在修复或活动会话接管前比较已存储/活动会话 cwd。其 `inspect()` 路径取得新鲜后端值的所有权，只验证和冻结一次，并在不调用 `commitRepair` 的情况下最多保留配置数量的未发布 Session。只有保留源的修订值仍等于 `readStoredRevision` 时，系统才会复用或修复它；否则协调器会重新读取。该新鲜性校验不会增加跨进程写入排他。持久日志在一次读取与复核往返内保持不变时，修订值重试才能收敛；持续的外部写入可能延迟 `load`、`inspect` 或 `prepare`。`tornMarker` 完全不透明：协调器只测试 `!== undefined`，并将其原样往返给 `commitRepair`，绝不检查值（JSONL 后端使用待截断字节偏移，SQLite 后端使用待删除 seq）。第三方后端可以不用协调器直接实现抽象服务，但必须提供相同的非修改式检查和可信轻量快照修订。详见[写入协调器 Agent Note](../../../.agents/notes/implemented/architecture/2026-06-18-shared-persistence-write-coordinator.md)。
+
+可选的 `liveLease` 端口（`LiveSessionLeasePort`）把写入权变成多副本部署下带过期的持久记录：`commitPrepared` 拒绝认领别的 pod 正持有的会话，写路径 flush 续约持有的租约。端口可选的 `renewTurn`/`clearTurn` 方法支撑服务的轮次活性接缝（`heartbeatTurn`/`clearTurnHeartbeat`/`runningAmong`）：持有副本的宿主在轮次运行期间心跳——静默工具窗口也包括在内——因此任何副本都能从共享记录回答冷会话在 `session.list` 里的 `running`，崩溃持有者的记录自行过期。详见[轮次活性 Agent Note](../../../.agents/notes/implemented/bug-fix/2026-12-08-cross-replica-running-turn-activity.zh.md)。
 
 ## 元数据与位置类型
 

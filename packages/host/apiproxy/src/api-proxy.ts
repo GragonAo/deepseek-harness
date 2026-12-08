@@ -144,6 +144,17 @@ const SESSION_SEARCH_PROVIDER_CALL_LIMIT = 100
 
 /** Bound cold-log stat fan-out and settle each started batch before cancellation returns. */
 const COLD_SUMMARY_BATCH_SIZE = 16
+
+/**
+ * Turn lease heartbeat interval.
+ *
+ * Must stay well under the session lease TTL (30s by default in the postgres
+ * provider): the heartbeat keeps the lease and its "turn running" mark alive
+ * through quiet tool windows with no event writes, and one missed beat must
+ * not expire the record. A crashed holder stops beating; the record expires
+ * within the TTL and every replica reads the session as not running again.
+ */
+const TURN_HEARTBEAT_MS = 10_000
 /**
  * How many sessions one `session.list` answer may carry, newest first.
  *
@@ -1546,6 +1557,48 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
   }
 
   /**
+   * Turn activity heartbeat: sessions whose turn is running on this replica.
+   *
+   * The lease's write-path renewal only happens when events flush; a long tool
+   * call (sleep polling) writes nothing for minutes and the lease would expire
+   * mid-turn. While the agent is running, a timer refreshes the lease and its
+   * "turn running" mark so any replica can answer session.list's `running`
+   * from durable state. Marking clears at turn end (agent idle), not at the
+   * record's TTL, so a finished session never reads as running; a crashed
+   * holder stops beating and the record expires on its own.
+   */
+  const turnHeartbeats = new Set<SessionId>()
+  ctx.effect(() => ctx.on('agent/status', ({ agent, status }: { agent: Agent; status: AgentStatus }) => {
+    const persistence = ctx.get('sessionPersistence')
+    if (persistence === undefined) return
+    if (status === 'running') {
+      turnHeartbeats.add(agent.id)
+      void persistence.heartbeatTurn(agent.id).catch((error: unknown) => {
+        ctx.logger.warn(`api-proxy: turn heartbeat for "${agent.id}" failed: ${String(error)}`)
+      })
+    } else {
+      turnHeartbeats.delete(agent.id)
+      void persistence.clearTurnHeartbeat(agent.id).catch((error: unknown) => {
+        ctx.logger.warn(`api-proxy: turn heartbeat clear for "${agent.id}" failed: ${String(error)}`)
+      })
+    }
+  }), 'api-proxy: turn activity marking')
+  ctx.effect(() => {
+    const timer = setInterval(() => {
+      const persistence = ctx.get('sessionPersistence')
+      if (persistence === undefined) return
+      for (const id of turnHeartbeats) {
+        void persistence.heartbeatTurn(id).catch((error: unknown) => {
+          ctx.logger.warn(`api-proxy: turn heartbeat for "${id}" failed: ${String(error)}`)
+        })
+      }
+    }, TURN_HEARTBEAT_MS)
+    return () => {
+      clearInterval(timer)
+    }
+  }, 'api-proxy: turn lease heartbeat')
+
+  /**
    * The open tool/call pairing table, one entry per call of a session's open
    * turn. Process-level because the pairing is a fact about the session, not
    * about one subscriber: every mux subscription reads the same table and one
@@ -1573,6 +1626,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     agentHandles.delete(session.id)
     agentLastUsed.delete(session.id)
     agentScopes.delete(session.id)
+    turnHeartbeats.delete(session.id)
   }), 'api-proxy: open tool-call pairing release')
 
   /**
@@ -2528,6 +2582,8 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       .map(summarizeAttached)
     signal?.throwIfAborted()
     const attached = new Set(items.map(item => item.sessionId))
+    // 冷会话的 running 不靠本副本内存：收集 id，最后一次性问持久层的跨副本轮次活性。
+    const coldIds: SessionId[] = []
     // 索引快路径：一次索引读就拿到骨架、排序键与「是否已开始对话」，不再逐行扫
     // `session_meta`、也不再逐行探空会话。没有索引的后端（或只实现 `list()` 的替身）拿不到这个方法，
     // 于是下面的老路原样生效。
@@ -2539,6 +2595,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       signal?.throwIfAborted()
       for (const row of page) {
         if (attached.has(row.id)) continue
+        coldIds.push(row.id)
         items.push(await summarizeIndexRow(row, signal))
       }
     } else if (persistence !== undefined) {
@@ -2553,6 +2610,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         const batch = cold.slice(offset, offset + COLD_SUMMARY_BATCH_SIZE)
         const settled = await Promise.allSettled(
           batch.map(async (meta) => {
+            coldIds.push(meta.id)
             // Projection hints remain optional. Blank verification may read
             // this Session's artifact only when it passes the configured size check.
             const projections = await coldListProjections(ctx, meta, signal)
@@ -2586,6 +2644,19 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         if (rejected) throw failure
         signal?.throwIfAborted()
         items.push(...summaries)
+      }
+    }
+    // 冷会话的 running：持有副本的心跳把「轮次进行中」写成库里带过期的事实，任何副本
+    // 都答得出——不必找到持有者，也不会把在跑的会话报成空闲（前端据此画加载动画）。
+    // 组合里的持久层替身可能没实现这个方法（与 listIndexPage 同一类可选能力）：没有就不回填。
+    const runningAmong = persistence !== undefined && 'runningAmong' in persistence
+      ? persistence.runningAmong.bind(persistence)
+      : undefined
+    if (coldIds.length > 0 && runningAmong !== undefined) {
+      const running = await runningAmong(coldIds)
+      signal?.throwIfAborted()
+      for (const item of items) {
+        if (running.has(item.sessionId)) item.running = true
       }
     }
     items.sort((a, b) => b.updatedAt - a.updatedAt)

@@ -93,8 +93,11 @@ export class PostgresSchema {
       generation bigint NOT NULL DEFAULT 1,
       granted_at timestamptz NOT NULL DEFAULT now(),
       renewed_at timestamptz NOT NULL DEFAULT now(),
-      expires_at timestamptz NOT NULL
+      expires_at timestamptz NOT NULL,
+      turn_heartbeat_at timestamptz
     )`)
+    // 已部署的表补列：轮次心跳是后加的，旧表没有它；NULL 即「没有进行中的轮次」。
+    await this.executor.query(`ALTER TABLE ${SESSION_LEASE_TABLE} ADD COLUMN IF NOT EXISTS turn_heartbeat_at timestamptz`)
     await this.executor.query(`CREATE INDEX IF NOT EXISTS ${SESSION_LEASE_TABLE}_expiry ON ${SESSION_LEASE_TABLE} (expires_at)`)
   }
 

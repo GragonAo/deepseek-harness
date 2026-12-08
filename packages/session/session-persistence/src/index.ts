@@ -343,6 +343,50 @@ export abstract class SessionPersistence extends Service {
     void options
     return undefined
   }
+
+  /**
+   * Refresh the cross-replica "turn running" activity record for one session.
+   *
+   * The host calls this periodically while a turn is running — including quiet
+   * windows with no event writes (a long tool call) — so any replica can answer
+   * whether the session is busy from durable state instead of process memory.
+   * The default is a no-op: a backend without cross-replica activity records
+   * (single-instance deployments) keeps answering running from its live agents.
+   * @param _id - the session whose turn is running.
+   * @returns resolves once the activity record is refreshed (or immediately for the no-op default).
+   */
+  heartbeatTurn(_id: SessionId): Promise<void> {
+    return Promise.resolve()
+  }
+
+  /**
+   * Clear the cross-replica "turn running" activity record when a turn ends.
+   *
+   * Clearing at turn end (rather than letting the record expire) keeps a finished
+   * session from reading as running for the record's TTL. The default is a no-op,
+   * matching {@link heartbeatTurn}.
+   * @param _id - the session whose turn just ended.
+   * @returns resolves once the activity record is cleared (or immediately for the no-op default).
+   */
+  clearTurnHeartbeat(_id: SessionId): Promise<void> {
+    return Promise.resolve()
+  }
+
+  /**
+   * Answer which of the given sessions currently have a running turn, from
+   * durable cross-replica state.
+   *
+   * A listing replica uses this for sessions it does not hold in memory: the
+   * holder's heartbeat keeps the activity record fresh, and a crashed holder's
+   * record expires, so the answer self-heals without contacting the holder.
+   * The default returns an empty set — a backend without activity records has
+   * no cross-replica running facts to report.
+   * @param _ids - the sessions to check (an empty list answers empty without backend work).
+   * @returns the subset of ids whose turn is running.
+   */
+  runningAmong(_ids: readonly SessionId[]): Promise<ReadonlySet<SessionId>> {
+    return Promise.resolve(new Set())
+  }
 }
 
 /** Bound and scope for {@link SessionPersistence.listIndexPage}. */

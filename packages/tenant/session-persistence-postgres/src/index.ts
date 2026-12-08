@@ -76,6 +76,7 @@ export class PostgresSessionPersistence extends SessionPersistence {
 
   private readonly store: PostgresSessionStore
   private readonly leaseClient: SandboxLeaseClient
+  private readonly sessionLease: SessionLeaseClient
   private readonly coordinator: PersistenceCoordinator<never>
 
   constructor(ctx: Context, public config: Config) {
@@ -88,6 +89,7 @@ export class PostgresSessionPersistence extends SessionPersistence {
     const executor = createPgExecutor(new Pool({ connectionString: config.connectionString }))
     this.store = new PostgresSessionStore(executor)
     this.leaseClient = new SandboxLeaseClient(executor)
+    this.sessionLease = new SessionLeaseClient(executor)
     // 租约表是宿主多副本协调的前提；建表失败不该拖垮会话存储（单副本部署根本不用它），
     // 但必须留痕——否则多副本时会以「所有副本都抢不到租约」的方式表现。
     ctx.effect(() => {
@@ -106,7 +108,7 @@ export class PostgresSessionPersistence extends SessionPersistence {
       maxPendingEvents: config.maxPendingEvents ?? DEFAULT_MAX_PENDING_EVENTS,
       interruptedFreshnessMs: config.interruptedFreshnessMs ?? 90_000,
       // 会话活性租约：别的副本正在写的会话，本副本不认领（不写种子），从而不会撞 seq 主键。
-      liveLease: new SessionLeaseClient(executor),
+      liveLease: this.sessionLease,
       ownerPod: process.env.HOSTNAME ?? 'local',
     })
     // The store maintains the conversation index in the same transactions as
@@ -124,6 +126,22 @@ export class PostgresSessionPersistence extends SessionPersistence {
    */
   get sandboxLease(): SandboxLeaseClient {
     return this.leaseClient
+  }
+
+  /** 轮次心跳走协调器：只有本副本确实持有租约时才刷新（持有权在协调器手里）。 */
+  override heartbeatTurn(id: SessionId): Promise<void> {
+    return this.coordinator.heartbeatTurn(id)
+  }
+
+  /** 轮次结束清标记，同样经协调器核对持有权。 */
+  override clearTurnHeartbeat(id: SessionId): Promise<void> {
+    return this.coordinator.clearTurnHeartbeat(id)
+  }
+
+  /** 跨副本 running 查询：任何副本都读同一张租约表，不必找到持有者。 */
+  override async runningAmong(ids: readonly SessionId[]): Promise<ReadonlySet<SessionId>> {
+    const running = await this.sessionLease.runningAmong(ids)
+    return new Set([...running].map(id => id as SessionId))
   }
 
   /** PostgreSQL stores sessions in one database, not one artifact per session. */

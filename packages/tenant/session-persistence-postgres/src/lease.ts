@@ -263,4 +263,63 @@ export class SessionLeaseClient {
     const row = rows[0]
     return row === undefined ? undefined : { ownerPod: String(row.owner_pod), generation: Number(row.generation) }
   }
+
+  /**
+   * 轮次心跳：续约的同时把「轮次进行中」标记刷新到当前时刻。
+   *
+   * 写路径的续约只在有事件落库时发生；长工具调用（如 sleep 轮询）的静默窗口里租约会
+   * 过期，「活租约=在跑」就会误报。持有副本在轮次运行期间定时调用本方法，静默窗口里
+   * 租约与轮次标记都活着；副本崩溃后心跳停止，两者随 TTL 一起过期。
+   * @param sessionId - 会话 ID。
+   * @param ownerPod - 自认为的持有者。
+   * @param generation - 自认为的代数。
+   * @returns false 表示写入权已丢，调用方应停止心跳。
+   */
+  async renewTurn(sessionId: string, ownerPod: string, generation: number): Promise<boolean> {
+    const rows = await this.executor.query(
+      `UPDATE ${SESSION_LEASE_TABLE}
+          SET renewed_at = now(), expires_at = now() + make_interval(secs => $4), turn_heartbeat_at = now()
+        WHERE session_id = $1 AND owner_pod = $2 AND generation = $3 AND expires_at > now()
+        RETURNING generation`,
+      [sessionId, ownerPod, generation, this.ttlSeconds],
+    )
+    return rows.length > 0
+  }
+
+  /**
+   * 轮次结束：清掉「轮次进行中」标记，租约本身保留（会话仍 attached，写入权不变）。
+   * @param sessionId - 会话 ID。
+   * @param ownerPod - 自认为的持有者。
+   * @param generation - 自认为的代数。
+   * @returns 是否真的清掉了一行的标记。
+   */
+  async clearTurn(sessionId: string, ownerPod: string, generation: number): Promise<boolean> {
+    const rows = await this.executor.query(
+      `UPDATE ${SESSION_LEASE_TABLE}
+          SET turn_heartbeat_at = NULL
+        WHERE session_id = $1 AND owner_pod = $2 AND generation = $3
+        RETURNING session_id`,
+      [sessionId, ownerPod, generation],
+    )
+    return rows.length > 0
+  }
+
+  /**
+   * 批量回答「这些会话里哪些正在跑轮次」：轮次标记新鲜且租约未过期。
+   *
+   * 任何副本都能据此回答 session.list 的 running，不必找到持有副本——运行状态是
+   * 库里一行带过期的事实，不是某个进程内存里的状态。
+   * @param sessionIds - 待查的会话 ID（空数组直接回空集，不发查询）。
+   * @returns 正在跑轮次的会话 ID 集合。
+   */
+  async runningAmong(sessionIds: readonly string[]): Promise<Set<string>> {
+    if (sessionIds.length === 0) return new Set()
+    const rows = await this.executor.query(
+      `SELECT session_id FROM ${SESSION_LEASE_TABLE}
+        WHERE session_id = ANY($1) AND expires_at > now()
+          AND turn_heartbeat_at IS NOT NULL AND turn_heartbeat_at > now() - make_interval(secs => $2)`,
+      [[...sessionIds], this.ttlSeconds],
+    )
+    return new Set(rows.map(row => String(row.session_id)))
+  }
 }

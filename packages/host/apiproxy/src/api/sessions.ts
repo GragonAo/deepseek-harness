@@ -188,7 +188,13 @@ export interface SessionSummary {
    * an exact small-artifact read, falling back to creation time.
    */
   updatedAt: number
-  /** Status of the attached agent; always false for cold (unattached) sessions. */
+  /**
+   * Whether a turn is running: the attached agent's status on the replica that
+   * holds the session, or the durable cross-replica turn-activity record for a
+   * cold (unattached) session — the holder's heartbeat keeps that record fresh,
+   * so any replica answers correctly. Backends without activity records report
+   * false for cold sessions.
+   */
   running: boolean
   /**
    * Derived conversation-not-started bit: true while no turn has run.

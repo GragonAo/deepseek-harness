@@ -23,6 +23,12 @@
 
 表建在连接自身的 schema 里（与 `tenant_record` 并列），因为"某个主体在哪些租户有会话"本身跨租户，分区内建表只能一次回答一个租户。
 
+## 会话活性租约与轮次心跳
+
+共享表 `session_lease`（连接自身 schema，与 `sandbox_lease` 并列）记录「哪个副本正在写这个会话」：`commitPrepared` 认领前先 `peek`，别的副本持有活租约时本副本不认领（不写种子），避免两个副本撞 `(id, seq)` 主键。
+
+`turn_heartbeat_at` 列把「轮次进行中」也变成跨副本可查的事实：宿主在 agent 运行期间每 10s 经 `heartbeatTurn` 续约并刷新该标记（没有事件写入的静默工具窗口也续），轮次结束经 `clearTurnHeartbeat` 立即清空（租约保留，写入权不变）。`runningAmong(ids)` 一次有界查询回答哪些会话正在跑轮次（标记新鲜且租约未过期），任何副本的 `session.list` 据此回答冷会话的 `running`，不必找到持有副本；持有者崩溃后心跳停止，记录随 30s TTL 过期自愈。补列对已部署的表幂等（`ADD COLUMN IF NOT EXISTS`）。
+
 ## 配置
 
 ```yaml

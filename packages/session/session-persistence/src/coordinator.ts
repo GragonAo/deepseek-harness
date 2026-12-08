@@ -125,6 +125,22 @@ export interface LiveSessionLeasePort {
    * @returns 持有者与代数；无活租约时 undefined。
    */
   peek(sessionId: string): Promise<{ ownerPod: string; generation: number } | undefined>
+  /**
+   * 轮次心跳：续约并刷新「轮次进行中」标记。可选——不支持轮次活性查询的后端不实现。
+   * @param sessionId - 会话 ID。
+   * @param ownerPod - 自认为的持有者。
+   * @param generation - 自认为的代数。
+   * @returns false 表示写入权已丢。
+   */
+  renewTurn?(sessionId: string, ownerPod: string, generation: number): Promise<boolean>
+  /**
+   * 轮次结束：清掉「轮次进行中」标记，租约保留。可选，与 {@link renewTurn} 成对。
+   * @param sessionId - 会话 ID。
+   * @param ownerPod - 自认为的持有者。
+   * @param generation - 自认为的代数。
+   * @returns 是否真的清掉了一行的标记。
+   */
+  clearTurn?(sessionId: string, ownerPod: string, generation: number): Promise<boolean>
 }
 
 export interface PersistenceCoordinatorOptions {
@@ -1744,6 +1760,38 @@ export class PersistenceCoordinator<TornMarker = unknown> {
     })
     const suffix = seed.slice(storedEvents.length)
     if (suffix.length > 0) await this.appendCore(session.header.id, suffix)
+  }
+
+  /**
+   * 轮次心跳：本副本持有该会话租约时，续约并刷新「轮次进行中」标记。
+   *
+   * 由宿主在轮次运行期间定时调用（写路径之外的静默窗口也续），使「活租约+新鲜轮次标记」
+   * 成为跨副本可查的 running 事实。未持有租约或后端不支持轮次活性时是 no-op。
+   * 续约失败说明写入权已被接管：与 {@link renewLease} 同样放弃本地持久化状态。
+   * @param sessionId - 正在跑轮次的会话。
+   * @returns 无。
+   */
+  async heartbeatTurn(sessionId: SessionId): Promise<void> {
+    const lease = this.liveLease
+    if (lease?.renewTurn === undefined) return
+    const held = this.leaseHeld.get(sessionId)
+    if (held === undefined) return
+    if (await lease.renewTurn(sessionId, this.ownerPod, held.generation)) return
+    this.leaseHeld.delete(sessionId)
+    this.states.delete(sessionId)
+  }
+
+  /**
+   * 轮次结束：清掉「轮次进行中」标记，租约本身保留（会话仍 attached）。
+   * @param sessionId - 轮次刚结束的会话。
+   * @returns 无。
+   */
+  async clearTurnHeartbeat(sessionId: SessionId): Promise<void> {
+    const lease = this.liveLease
+    if (lease?.clearTurn === undefined) return
+    const held = this.leaseHeld.get(sessionId)
+    if (held === undefined) return
+    await lease.clearTurn(sessionId, this.ownerPod, held.generation)
   }
 
   /**

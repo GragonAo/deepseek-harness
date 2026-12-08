@@ -57,4 +57,21 @@ describe('PostgresSessionPersistence 装配', () => {
     expect(rows).toEqual([])
     expect(queries.some(text => text.includes('sandbox_lease'))).toBe(true)
   })
+
+  it('跨副本 running 查询走同一张会话租约表（空结果就是空集）', async () => {
+    const { plugin } = boot()
+    const { SessionId } = await import('@deepseek-ai/dsh-session')
+    const running = await plugin.runningAmong([SessionId('s1')])
+    expect(running).toEqual(new Set())
+    expect(queries.some(text => text.includes('session_lease') && text.includes('turn_heartbeat_at'))).toBe(true)
+  })
+
+  it('未持有租约时心跳与清标记都是 no-op（持有权在协调器手里）', async () => {
+    const { plugin } = boot()
+    const { SessionId } = await import('@deepseek-ai/dsh-session')
+    const before = queries.length
+    await plugin.heartbeatTurn(SessionId('s1'))
+    await plugin.clearTurnHeartbeat(SessionId('s1'))
+    expect(queries.length).toBe(before)
+  })
 })
