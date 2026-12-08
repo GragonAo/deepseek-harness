@@ -32,7 +32,8 @@ async function harness(defaults: Record<string, unknown>, status: 'idle' | 'runn
   await ctx.plugin(SessionStore)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(UserQuestionService)
-  ctx.provide('sessionPersistence', { isDeleted: () => false, list: () => Promise.resolve([]) } as never)
+  ctx.provide('sessionPersistence', { isDeleted: () => false, list: () => Promise.resolve([]), delete: async () => {} } as never)
+  ctx.provide('workspaceRegistry', { forgetSession: async () => {}, archivedSessionIds: [], ensureLoaded: async () => {} } as never)
   let disposed = 0
   const factory: AgentFactory = {
     async createAgent(_ownerCtx, options) {
@@ -89,7 +90,8 @@ describe('idle-agent eviction', () => {
     await ctx.plugin(SessionStore)
     await ctx.plugin(AgentRegistry)
     await ctx.plugin(UserQuestionService)
-    ctx.provide('sessionPersistence', { isDeleted: () => false, list: () => Promise.resolve([]) } as never)
+    ctx.provide('sessionPersistence', { isDeleted: () => false, list: () => Promise.resolve([]), delete: async () => {} } as never)
+    ctx.provide('workspaceRegistry', { forgetSession: async () => {}, archivedSessionIds: [], ensureLoaded: async () => {} } as never)
     // The reaper disposes outside any request scope; record the authority active inside dispose.
     let seenTenant: string | undefined
     let seenUser: string | undefined
@@ -130,5 +132,19 @@ describe('idle-agent eviction', () => {
     } finally {
       await ctx.fiber.dispose()
     }
+  })
+
+  it('disposes the gateway handle when deleting an idle session, even with eviction disabled', async () => {
+    const { api, ctx, disposed } = await harness({ agentIdleTimeoutMs: 0, agentReapIntervalMs: 5 })
+    await api.sessions.create(request({ sessionId: SessionId('del') }))
+    expect(ctx.agents.get(SessionId('del'))).toBeDefined()
+    expect(disposed()).toBe(0)
+
+    const res = await api.sessions.delete(request({ sessionId: SessionId('del') }))
+    expect(res.result).toEqual({ ok: true, value: { deleted: true } })
+    // Eviction is disabled, so this disposal is the delete path reclaiming the live handle,
+    // not the reaper — the deleted session leaves no orphaned Session behind.
+    expect(disposed()).toBe(1)
+    expect(ctx.agents.get(SessionId('del'))).toBeUndefined()
   })
 })

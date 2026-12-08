@@ -21,7 +21,7 @@ import type { SessionInspection, SessionLocation, SessionPersistenceSnapshot } f
 import type { SessionPersistenceRevision } from './revision.ts'
 import { observeQueuedAbort, SessionPreparations } from './preparations.ts'
 import type { SessionPreparationReservation } from './preparations.ts'
-import { SessionWriteBehind } from './write-behind.ts'
+import { SessionWriteBehind, DEFAULT_MAX_PENDING_EVENTS } from './write-behind.ts'
 
 /** Default number of detached session preparations retained by a coordinator. */
 export const DEFAULT_PREPARED_SESSION_CACHE_SIZE = 5
@@ -31,6 +31,8 @@ export const DEFAULT_WRITE_BATCH_MAX_DELAY_MS = 200
 
 /** Largest write batching delay accepted by Node's timer implementation. */
 export const MAX_WRITE_BATCH_DELAY_MS = MAX_TIMER_DELAY_MS
+
+export { DEFAULT_MAX_PENDING_EVENTS }
 
 /** Durable session contents failed validation after a successful backend read. */
 export class SessionPersistenceCorruptionError extends Error {
@@ -130,6 +132,8 @@ export interface PersistenceCoordinatorOptions {
   readonly preparedSessionCacheSize: number
   /** Maximum intentional batching wait after an idle live queue receives work. */
   readonly writeBatchMaxDelayMs: number
+  /** Maximum events one live session retains while durable writes fail (overflow drops new events). */
+  readonly maxPendingEvents?: number
   /**
    * 多久没有新事件才把未收尾的尾轮次判成崩溃孤儿（毫秒，默认 90000）。
    *
@@ -729,6 +733,8 @@ export class PersistenceCoordinator<TornMarker = unknown> {
   private chains = new Map<SessionId, Promise<unknown>>()
   /** Resolved fixed write-batching window shared by per-session controllers. */
   private readonly writeBatchMaxDelayMs: number
+  /** Resolved per-session pending-event cap shared by write controllers. */
+  private readonly maxPendingEvents: number
   /** 判定崩溃孤儿的安静窗口（毫秒）。 */
   private readonly interruptedFreshnessMs: number
   /** 会话活性租约端口（缺省=单副本语义）。 */
@@ -757,7 +763,12 @@ export class PersistenceCoordinator<TornMarker = unknown> {
       || options.writeBatchMaxDelayMs > MAX_WRITE_BATCH_DELAY_MS) {
       throw new TypeError(`writeBatchMaxDelayMs must be an integer between 1 and ${MAX_WRITE_BATCH_DELAY_MS}`)
     }
+    const maxPendingEvents = options.maxPendingEvents ?? DEFAULT_MAX_PENDING_EVENTS
+    if (!Number.isSafeInteger(maxPendingEvents) || maxPendingEvents < 1) {
+      throw new TypeError('maxPendingEvents must be a positive safe integer')
+    }
     this.writeBatchMaxDelayMs = options.writeBatchMaxDelayMs
+    this.maxPendingEvents = maxPendingEvents
     this.interruptedFreshnessMs = options.interruptedFreshnessMs ?? DEFAULT_INTERRUPTED_FRESHNESS_MS
     this.liveLease = options.liveLease
     this.ownerPod = options.ownerPod ?? 'local'
@@ -1756,12 +1767,16 @@ export class PersistenceCoordinator<TornMarker = unknown> {
   private createWriteBehind(session: Session, ready: () => Promise<void>): SessionWriteBehind {
     return new SessionWriteBehind({
       maxDelayMs: this.writeBatchMaxDelayMs,
+      maxPendingEvents: this.maxPendingEvents,
       write: async (batch) => {
         await ready()
         await this.serialize(session.header.id, () => this.appendLiveBatch(session.header.id, batch))
       },
       reportBackgroundFailure: (error) => {
         this.ctx.logger.warn(`${this.backend.name}: background write for session "${session.id}" failed (buffered events retained): ${String(error)}`)
+      },
+      reportOverflow: (retained, cap) => {
+        this.ctx.logger.warn(`${this.backend.name}: write-behind for session "${session.id}" overflowed (${retained}/${cap} events retained); dropping new events until durable writes recover`)
       },
     })
   }

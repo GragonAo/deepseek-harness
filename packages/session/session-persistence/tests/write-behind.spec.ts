@@ -257,6 +257,7 @@ describe('SessionWriteBehind', () => {
     let attempt = 0
     const controller = new SessionWriteBehind({
       maxDelayMs: 200,
+      maxPendingEvents: 200_000,
       write: async (events) => {
         sizes.push(events.length)
         if (++attempt === 1) throw failure
@@ -271,5 +272,53 @@ describe('SessionWriteBehind', () => {
     await controller.flush()
     expect(sizes).toEqual([batchSize, batchSize])
     expect(controller.hasWork).toBe(false)
+  })
+
+  it('bounds retained events at maxPendingEvents and reports overflow once', async () => {
+    vi.useFakeTimers()
+    const batches: SessionEvent[][] = []
+    const reportOverflow = vi.fn()
+    const controller = new SessionWriteBehind({
+      maxDelayMs: 200,
+      maxPendingEvents: 3,
+      write: async (events) => { batches.push(structuredClone(events) as SessionEvent[]) },
+      reportBackgroundFailure: vi.fn(),
+      reportOverflow,
+    })
+
+    // Ten events admitted with no flush: only the first three are retained, the rest dropped.
+    for (let seq = 0; seq < 10; seq += 1) controller.enqueue(event(seq))
+    expect(reportOverflow).toHaveBeenCalledTimes(1)
+    expect(reportOverflow).toHaveBeenCalledWith(3, 3)
+
+    await vi.advanceTimersByTimeAsync(200)
+    expect(batches).toEqual([[
+      expect.objectContaining({ seq: 0 }),
+      expect.objectContaining({ seq: 1 }),
+      expect.objectContaining({ seq: 2 }),
+    ]])
+    expect(controller.hasWork).toBe(false)
+  })
+
+  it('re-reports overflow after the queue drains below the cap', async () => {
+    vi.useFakeTimers()
+    const reportOverflow = vi.fn()
+    const controller = new SessionWriteBehind({
+      maxDelayMs: 200,
+      maxPendingEvents: 2,
+      write: async () => {},
+      reportBackgroundFailure: vi.fn(),
+      reportOverflow,
+    })
+
+    for (let seq = 0; seq < 5; seq += 1) controller.enqueue(event(seq))
+    expect(reportOverflow).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(200)
+    expect(controller.hasWork).toBe(false)
+
+    // A fresh overflow episode after the drain reports again.
+    for (let seq = 5; seq < 10; seq += 1) controller.enqueue(event(seq))
+    expect(reportOverflow).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(200)
   })
 })

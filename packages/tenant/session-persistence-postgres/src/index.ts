@@ -24,6 +24,7 @@ import type {
 import {
   DEFAULT_PREPARED_SESSION_CACHE_SIZE,
   DEFAULT_WRITE_BATCH_MAX_DELAY_MS,
+  DEFAULT_MAX_PENDING_EVENTS,
   MAX_WRITE_BATCH_DELAY_MS,
   PersistenceCoordinator,
   SessionPersistence,
@@ -49,6 +50,8 @@ export interface Config {
   preparedSessionCacheSize?: number
   /** Fixed live-event coalescing window; not a backend completion deadline. */
   writeBatchMaxDelayMs?: number
+  /** Maximum events one live session retains while durable writes fail; overflow drops new events. */
+  maxPendingEvents?: number
   /**
    * 多久没有新事件才把未收尾的尾轮次判成崩溃孤儿（毫秒，默认 90000）。
    * 多副本下这是防止「刷新页面 → 另一个副本冷加载 → 把在跑的轮次关掉」的闸门。
@@ -68,6 +71,7 @@ export class PostgresSessionPersistence extends SessionPersistence {
     preparedSessionCacheSize: z.number().step(1).min(1).default(DEFAULT_PREPARED_SESSION_CACHE_SIZE),
     writeBatchMaxDelayMs: z.number().step(1).min(1).max(MAX_WRITE_BATCH_DELAY_MS)
       .default(DEFAULT_WRITE_BATCH_MAX_DELAY_MS),
+    maxPendingEvents: z.number().step(1).min(1).default(DEFAULT_MAX_PENDING_EVENTS),
   })
 
   private readonly store: PostgresSessionStore
@@ -99,6 +103,7 @@ export class PostgresSessionPersistence extends SessionPersistence {
     this.coordinator = new PersistenceCoordinator(ctx, this.store, {
       preparedSessionCacheSize,
       writeBatchMaxDelayMs,
+      maxPendingEvents: config.maxPendingEvents ?? DEFAULT_MAX_PENDING_EVENTS,
       interruptedFreshnessMs: config.interruptedFreshnessMs ?? 90_000,
       // 会话活性租约：别的副本正在写的会话，本副本不认领（不写种子），从而不会撞 seq 主键。
       liveLease: new SessionLeaseClient(executor),

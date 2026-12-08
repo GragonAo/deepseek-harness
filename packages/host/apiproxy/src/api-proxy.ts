@@ -3684,6 +3684,15 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         // still-attached Session from writing its log back.
         await persistence.delete(sessionId)
         await ctx.workspaceRegistry.forgetSession(sessionId)
+        // Reclaim the live Session now rather than leaving an orphan until idle eviction
+        // (or forever when eviction is disabled). The identity is tombstoned, so teardown's
+        // final flush is refused gracefully; the detach still frees the log from memory.
+        const handle = agentHandles.get(sessionId)
+        if (handle !== undefined) {
+          await handle.dispose().catch((error: unknown) => {
+            ctx.logger.warn(`api-proxy: disposing deleted session "${sessionId}" failed: ${String(error)}`)
+          })
+        }
         return ok(request, { deleted: true as const })
       },
     },

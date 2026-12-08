@@ -45,6 +45,7 @@ export interface SessionRawArtifact {
 export {
   DEFAULT_PREPARED_SESSION_CACHE_SIZE,
   DEFAULT_WRITE_BATCH_MAX_DELAY_MS,
+  DEFAULT_MAX_PENDING_EVENTS,
   MAX_WRITE_BATCH_DELAY_MS,
   PersistenceCoordinator,
   SessionFormatUnsupportedError,

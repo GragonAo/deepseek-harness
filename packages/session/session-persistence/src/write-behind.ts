@@ -5,14 +5,29 @@
 
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 
+/**
+ * Default cap on events one live session retains while durable writes fail. A safety
+ * valve against unbounded memory growth under persistent write failure; normal batches
+ * flush within the batching window and never approach it.
+ */
+export const DEFAULT_MAX_PENDING_EVENTS = 50_000
+
 /** Dependencies and scheduling policy for one live session's write controller. */
 export interface SessionWriteBehindOptions {
   /** Maximum intentional batching wait after an idle queue receives work. */
   readonly maxDelayMs: number
+  /**
+   * Maximum events retained while durable writes fail. Beyond this cap new events are
+   * dropped (the retained oldest prefix stays contiguous) and overflow is reported.
+   * Defaults to {@link DEFAULT_MAX_PENDING_EVENTS}.
+   */
+  readonly maxPendingEvents?: number
   /** Persist one stable ordered prefix; resolves only after backend durability. */
   readonly write: (events: readonly SessionEvent[]) => Promise<void>
   /** Observe a detached background write failure without rejecting the producer. */
   readonly reportBackgroundFailure: (error: unknown) => void
+  /** Report once per overflow episode that events are being dropped at the pending cap. */
+  readonly reportOverflow?: (retained: number, cap: number) => void
 }
 
 /**
@@ -26,6 +41,7 @@ export class SessionWriteBehind {
   private barrier: Promise<void> | undefined
   private deadlineExpired = false
   private automaticPaused = false
+  private overflowReported = false
 
   /**
    * @param options - fixed scheduling policy and durable batch sink.
@@ -43,6 +59,18 @@ export class SessionWriteBehind {
    * @param event - frozen live event to retain independently of its producer.
    */
   enqueue(event: SessionEvent): void {
+    // Safety valve: persistent write failure must not grow retained memory without bound.
+    // At the cap, drop the incoming event (the retained oldest prefix stays contiguous for
+    // a later recovery) and report the overflow once until the queue drains below the cap.
+    const cap = this.options.maxPendingEvents ?? DEFAULT_MAX_PENDING_EVENTS
+    if (this.pending.length >= cap) {
+      if (!this.overflowReported) {
+        this.overflowReported = true
+        this.options.reportOverflow?.(this.pending.length, cap)
+      }
+      return
+    }
+    this.overflowReported = false
     const wasEmpty = this.pending.length === 0
     this.pending.push(structuredClone(event))
     if (this.barrier !== undefined) return

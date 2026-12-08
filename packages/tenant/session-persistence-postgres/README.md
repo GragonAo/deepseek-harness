@@ -33,6 +33,11 @@
 
 角色必须在目标数据库持有 `CREATE`：每个租户的首次写入会创建其自己的 schema。
 
+可选 `maxPendingEvents`（正整数，默认 50000）：单个活会话在持久写持续失败时滞留的事件上界。
+达到上界后新事件被丢弃（已留最旧前缀保持连续）、并响亮告警一次，直到写恢复——这是防无界内存堆积的
+安全阀，正常批次在批处理窗口内落库、永不逼近它。另见 `writeBatchMaxDelayMs`（批处理窗口）与
+`preparedSessionCacheSize`（冷准备复用缓存）。
+
 ## Model Experience
 
 ### Tenant- and user-keyed session persistence
