@@ -158,6 +158,7 @@ export const sessionHistoryRequestSchema = z.object({
   afterSeq: z.number().int().nonnegative().optional(),
   maxMessages: z.number().int().positive().optional(),
   maxEvents: z.number().int().positive().max(HISTORY_DELTA_MAX_EVENTS).optional(),
+  skeleton: z.boolean().optional(),
 }).refine(payload => payload.beforeSeq === undefined || payload.afterSeq === undefined, {
   message: 'session.history accepts beforeSeq (older page) or afterSeq (delta), not both',
 }).refine(payload => payload.maxEvents === undefined || payload.afterSeq !== undefined, {

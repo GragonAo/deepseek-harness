@@ -303,6 +303,7 @@ export interface SessionsApi {
     afterSeq?: number
     maxMessages?: number
     maxEvents?: number
+    skeleton?: boolean
   }>): Promise<RpcResponse<{
     events: HistoryEntry[]
     hasMore: boolean

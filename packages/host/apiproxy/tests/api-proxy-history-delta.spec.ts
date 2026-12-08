@@ -231,4 +231,24 @@ describe('sessionHistoryRequestSchema', () => {
     })
     expect(parsed.success).toBe(false)
   })
+
+  it('skeleton keeps turn boundaries, user prompts and turn-final answers, omitting reasoning steps', async () => {
+    const events: SessionEvent[] = [
+      { type: 'turn/start', seq: 0, time: 0, data: { turn: 1 } } as SessionEvent,
+      { type: 'user/message', seq: 1, time: 1, data: { content: [], source: { kind: 'user' } }, surfaceOp: 'append' } as unknown as SessionEvent,
+      { type: 'assistant/message', seq: 2, time: 2, data: { content: [] }, surfaceOp: 'append' } as unknown as SessionEvent,
+      { type: 'assistant/message', seq: 3, time: 3, data: { content: [] }, surfaceOp: 'append' } as unknown as SessionEvent,
+      { type: 'turn/end', seq: 4, time: 4, data: { reason: { kind: 'completed' } } } as SessionEvent,
+    ]
+    const api = await hostOf({ meta: header('session-skel', 1000), events })
+
+    const response = await api.sessions.history(request({ sessionId: sid('session-skel'), skeleton: true }))
+    expect(response.result.ok).toBe(true)
+    if (!response.result.ok) return
+
+    // turn/start(0) + user(1) + the turn-final assistant(3) + turn/end(4); the intermediate
+    // reasoning step (2) is omitted, and the skeleton spans the whole log (no pagination).
+    expect(response.result.value.events.map(entry => entry.event.seq)).toEqual([0, 1, 3, 4])
+    expect(response.result.value.hasMore).toBe(false)
+  })
 })

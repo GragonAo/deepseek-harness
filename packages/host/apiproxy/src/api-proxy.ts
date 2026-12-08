@@ -2238,6 +2238,60 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
   }
 
   /**
+   * The dialogue skeleton of a log: every turn boundary, the user's own prompts,
+   * and each turn's final assistant answer — omitting the intermediate reasoning
+   * steps and streaming chunks. Small enough to load whole, so a reader always
+   * sees the user↔assistant dialogue even when the reasoning window is capped.
+   * @param events - the seq-ascending full log.
+   * @returns the skeleton events in seq order.
+   */
+  function dialogueSkeleton(events: readonly SessionEvent[]): SessionEvent[] {
+    const out: SessionEvent[] = []
+    let lastAssistant: SessionEvent | undefined
+    for (const event of events) {
+      if (event.type === 'turn/start') {
+        out.push(event)
+        lastAssistant = undefined
+      } else if (event.type === 'user/message' && event.data.source.kind === 'user') {
+        out.push(event)
+      } else if (event.type === 'assistant/message') {
+        lastAssistant = event
+      } else if (event.type === 'turn/end') {
+        if (lastAssistant !== undefined) out.push(lastAssistant)
+        out.push(event)
+        lastAssistant = undefined
+      }
+    }
+    if (lastAssistant !== undefined) out.push(lastAssistant)
+    return out
+  }
+
+  /**
+   * Whole-log dialogue skeleton for `session.history` with `skeleton: true`. The
+   * reader loads this once to anchor every user prompt and final answer, then
+   * pages the reasoning detail separately; `hasMore` is always false because the
+   * skeleton spans the entire log.
+   * @param ctx - context carrying sessions, persistence and presenters.
+   * @param sessionId - the session whose dialogue skeleton is read.
+   * @returns the skeleton history entries, never paginated.
+   */
+  async function historySkeleton(ctx: Context, sessionId: SessionId): Promise<{ events: HistoryEntry[]; hasMore: boolean }> {
+    const attached = ctx.sessions.get(sessionId)
+    if (attached !== undefined && !sessionDeleted(sessionId)) {
+      const scope = await presenterScopeFor(sessionId, attached)
+      return { events: withViews(ctx, dialogueSkeleton(attached.events), scope), hasMore: false }
+    }
+    const persistence = ctx.get('sessionPersistence')
+    if (persistence === undefined) throw new SessionNotFound(`session "${sessionId}" not found`)
+    const meta = await coldHeader(sessionId)
+    const scope = await coldPresenterScope(sessionId, meta)
+    const loaded = typeof persistence.readFrom === 'function'
+      ? await persistence.readFrom(sessionId, 0)
+      : await inspectServable(sessionId)
+    return { events: withViews(ctx, dialogueSkeleton(loaded.events), scope), hasMore: false }
+  }
+
+  /**
    * The registry view scope a transcript's presenters resolve in.
    *
    * A live agent is that scope itself (its chain passes through its preset's
@@ -3224,8 +3278,11 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       },
 
       async history(request) {
-        const { sessionId, beforeSeq, afterSeq, maxMessages, maxEvents } = request.payload
+        const { sessionId, beforeSeq, afterSeq, maxMessages, maxEvents, skeleton } = request.payload
         try {
+          if (skeleton === true) {
+            return ok(request, await historySkeleton(ctx, sessionId))
+          }
           const attached = ctx.sessions.get(sessionId)
           if (attached !== undefined && !sessionDeleted(sessionId)) {
             // Ensuring the recorded composition's standing mount registers its
