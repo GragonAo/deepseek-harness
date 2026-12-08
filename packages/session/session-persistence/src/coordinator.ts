@@ -1425,8 +1425,27 @@ export class PersistenceCoordinator<TornMarker = unknown> {
   private async adopt(id: SessionId): Promise<SessionState> {
     // This runs inside the id's serialization chain, so it uses core helpers
     // instead of re-entering through public prepare/load methods.
-    for (;;) {
-      const source = this.preparations.takeReady(id) ?? await this.prepareCore(id)
+    for (let attempt = 0; ; attempt++) {
+      let source: PreparedSessionSource<TornMarker>
+      try {
+        source = this.preparations.takeReady(id) ?? await this.prepareCore(id)
+      } catch (error) {
+        // A concurrent publication entered the session into the core store while
+        // prepareCore read the cold log; sessions.prepare rejects the now-live id
+        // as "already exists", wrapped as corruption. That is a live race, not
+        // damage: the live writer owns the durable state. Return it once established,
+        // otherwise briefly wait for the live write-behind to publish it (bounded).
+        if (this.ctx.sessions.get(id) !== undefined
+          && error instanceof SessionPersistenceCorruptionError) {
+          const state = this.states.get(id)
+          if (state !== undefined) return state
+          if (attempt < 40) {
+            await new Promise<void>(resolve => setTimeout(resolve, 50))
+            continue
+          }
+        }
+        throw error
+      }
       const committed = await this.commitPrepared(source)
       if (committed !== undefined) return committed.state
     }

@@ -689,6 +689,45 @@ describe('PersistenceCoordinator session preparations', () => {
     }
   })
 
+  it('write-path adopt recovers a live collision by returning the established state', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    const backend = new ControlledBackend()
+    const id = SessionId('write-adopt-live-collision')
+    backend.store.set(id, { meta: meta(id), events: oneTurnLog() })
+    let coordinator!: PersistenceCoordinator<never>
+    const fiber = await ctx.plugin(Object.assign((inner: Context) => {
+      coordinator = new PersistenceCoordinator(inner, backend)
+    }, { inject: ['sessions'] }))
+    const internals = coordinator as unknown as {
+      states: Map<unknown, unknown>
+      adopt: (id: unknown) => Promise<unknown>
+      prepareCore: (id: unknown) => Promise<unknown>
+    }
+    const live = Session.create(id, oneTurnLog(), meta(id))
+    const state = { meta: meta(id), cursor: oneTurnLog().length, materialized: true }
+    // A concurrent writer establishes the durable state, then prepareCore rejects the
+    // now-live id as "already exists" (wrapped as corruption). adopt must return the
+    // established state instead of failing the write/turn.
+    const prepareCore = vi.spyOn(internals, 'prepareCore').mockImplementation(async () => {
+      internals.states.set(id, state)
+      throw new SessionPersistenceCorruptionError(
+        `stored session "${id}" failed validation: Error: session "${id}" already exists`,
+        { cause: new Error(`session "${id}" already exists`) })
+    })
+    const get = vi.spyOn(ctx.sessions, 'get').mockReturnValue(live)
+
+    try {
+      await expect(internals.adopt(id)).resolves.toBe(state)
+      expect(prepareCore).toHaveBeenCalledTimes(1)
+    } finally {
+      get.mockRestore()
+      prepareCore.mockRestore()
+      await fiber.dispose()
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('rejects a prepared commit when durable state already has a live owner', async () => {
     const ctx = new Context()
     await ctx.plugin(SessionStore)
