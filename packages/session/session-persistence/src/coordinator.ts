@@ -1763,19 +1763,26 @@ export class PersistenceCoordinator<TornMarker = unknown> {
   }
 
   /**
-   * 轮次心跳：本副本持有该会话租约时，续约并刷新「轮次进行中」标记。
+   * 轮次心跳：续约并刷新「轮次进行中」标记，使「活租约+新鲜轮次标记」成为跨副本可查的
+   * running 事实。由宿主在轮次运行期间定时调用（写路径之外的静默窗口也续）。
    *
-   * 由宿主在轮次运行期间定时调用（写路径之外的静默窗口也续），使「活租约+新鲜轮次标记」
-   * 成为跨副本可查的 running 事实。未持有租约或后端不支持轮次活性时是 no-op。
-   * 续约失败说明写入权已被接管：与 {@link renewLease} 同样放弃本地持久化状态。
+   * 新建会话的首轮不经冷加载认领（{@link commitPrepared}），租约尚未建立；此时正在本副本
+   * 跑轮次的 agent 就是合法写者，心跳先认领再续约。认领失败（别的副本持有活租约）或后端
+   * 不支持轮次活性时是 no-op。续约失败说明写入权已被接管：与 {@link renewLease} 同样放弃
+   * 本地持久化状态。
    * @param sessionId - 正在跑轮次的会话。
    * @returns 无。
    */
   async heartbeatTurn(sessionId: SessionId): Promise<void> {
     const lease = this.liveLease
     if (lease?.renewTurn === undefined) return
-    const held = this.leaseHeld.get(sessionId)
-    if (held === undefined) return
+    let held = this.leaseHeld.get(sessionId)
+    if (held === undefined) {
+      const claimed = await lease.claim(sessionId, this.ownerPod)
+      if (claimed === undefined) return
+      held = { generation: claimed.generation, renewedAt: Date.now() }
+      this.leaseHeld.set(sessionId, held)
+    }
     if (await lease.renewTurn(sessionId, this.ownerPod, held.generation)) return
     this.leaseHeld.delete(sessionId)
     this.states.delete(sessionId)

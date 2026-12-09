@@ -60,8 +60,18 @@ describe('PersistenceCoordinator.heartbeatTurn', () => {
     expect(mocks.renew).not.toHaveBeenCalled()
   })
 
-  it('未持有租约不刷新（持有权不在本副本）', async () => {
+  it('未持有租约时先认领再续约（新建会话首轮不经冷加载认领）', async () => {
     const { port, mocks } = fakePort()
+    const { coordinator, internals } = await makeCoordinator(port)
+    await coordinator.heartbeatTurn(sid('s1'))
+    expect(mocks.claim).toHaveBeenCalledWith('s1', 'host-a')
+    expect(mocks.renewTurn).toHaveBeenCalledWith('s1', 'host-a', 1)
+    expect(internals.leaseHeld.get(sid('s1'))?.generation).toBe(1)
+  })
+
+  it('认领失败（别的副本持有活租约）是 no-op', async () => {
+    const claim = vi.fn(async () => undefined)
+    const { port, mocks } = fakePort({ claim })
     const { coordinator } = await makeCoordinator(port)
     await coordinator.heartbeatTurn(sid('s1'))
     expect(mocks.renewTurn).not.toHaveBeenCalled()
@@ -77,7 +87,8 @@ describe('PersistenceCoordinator.heartbeatTurn', () => {
 
   it('续约失败（写入权被接管）放弃本地状态，后续心跳不再刷新', async () => {
     const renewTurn = vi.fn(async () => false)
-    const { port } = fakePort({ renewTurn })
+    const claim = vi.fn(async () => undefined)
+    const { port } = fakePort({ renewTurn, claim })
     const { coordinator, internals } = await makeCoordinator(port)
     internals.leaseHeld.set(sid('s1'), { generation: 3, renewedAt: 0 })
     internals.states.set(sid('s1'), {})

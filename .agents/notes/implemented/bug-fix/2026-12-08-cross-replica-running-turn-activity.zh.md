@@ -10,7 +10,7 @@ Status: implemented
 
 ## Decision
 
-[单写者会话租约](../architecture/2026-12-04-sticky-single-owner-no-fanout.md)增加轮次活性列 `session_lease.turn_heartbeat_at`（可空 `timestamptz`，对已部署的表幂等补列）。agent 处于 `running` 期间，持有副本的 `api-proxy` 在状态翻转时立即调用 `SessionPersistence.heartbeatTurn`，并按 `TURN_HEARTBEAT_MS`（10s，远小于 30s 租约 TTL）定时调用；协调器只对自己确实持有的租约刷新租约与标记（`SessionLeaseClient.renewTurn`），续约失去持有权时与写路径续约同样放弃本地状态。idle 翻转时调用 `clearTurnHeartbeat`（`clearTurn` 把标记置 NULL，租约保留以维持写入权）。`session/disposed` 停止心跳。
+[单写者会话租约](../architecture/2026-12-04-sticky-single-owner-no-fanout.md)增加轮次活性列 `session_lease.turn_heartbeat_at`（可空 `timestamptz`，对已部署的表幂等补列）。agent 处于 `running` 期间，持有副本的 `api-proxy` 在状态翻转时立即调用 `SessionPersistence.heartbeatTurn`，并按 `TURN_HEARTBEAT_MS`（10s，远小于 30s 租约 TTL）定时调用；协调器在尚未持有租约时先认领——新建会话的首轮不经冷加载认领，而在本副本跑轮次的 agent 就是合法写者——再刷新租约与标记（`SessionLeaseClient.renewTurn`），续约失去持有权时与写路径续约同样放弃本地状态。认领因别的副本持有活租约而失败时是 no-op。idle 翻转时调用 `clearTurnHeartbeat`（`clearTurn` 把标记置 NULL，租约保留以维持写入权）。`session/disposed` 停止心跳。
 
 `SessionLeaseClient.runningAmong(ids)` 回答哪些会话的标记新鲜且租约未过期；`SessionPersistence.runningAmong` 将其暴露（缺省空集；`heartbeatTurn`/`clearTurnHeartbeat` 缺省 no-op）。`listVisibleSessionSummaries` 收集当页冷会话 id，用一次有界的 `runningAmong` 调用回填 `running`；已附加的行仍取实时 agent 状态。持有副本崩溃后心跳停止，记录在 TTL 内过期，任何副本无需联系持有者即可重新读成不在跑；轮次结束立即清标记，`turn/end` 之后没有 running 尾巴。
 
@@ -30,7 +30,7 @@ Status: implemented
 
 ## Testing
 
-`packages/tenant/session-persistence-postgres/tests/session-lease.spec.ts` 钉住 `renewTurn`/`clearTurn`/`runningAmong` 的 SQL 形状、空输入不发查询、幂等补列；`plugin.spec.ts` 钉住共享池查询与未持有租约时的 no-op。`packages/session/session-persistence/tests/turn-heartbeat.spec.ts` 钉住协调器接缝：无端口/端口不支持/未持有的 no-op、按持有者+代数续约、失去持有权放弃状态、清标记保留租约。`packages/host/apiproxy/tests/api-proxy-turn-heartbeat.spec.ts` 钉住立即标记、定时心跳、idle 清除并停止、dispose 停止、心跳失败被吞掉；`api-proxy-cold.spec.ts` 钉住索引页与老路两条路径上冷行 running 取自 `runningAmong`。
+`packages/tenant/session-persistence-postgres/tests/session-lease.spec.ts` 钉住 `renewTurn`/`clearTurn`/`runningAmong` 的 SQL 形状、空输入不发查询、幂等补列；`plugin.spec.ts` 钉住共享池查询与未持有租约时的 no-op。`packages/session/session-persistence/tests/turn-heartbeat.spec.ts` 钉住协调器接缝：无端口/端口不支持的 no-op、未持有时先认领再续约（新建会话首轮）、别的副本持有活租约时认领失败 no-op、按持有者+代数续约、失去持有权放弃状态、清标记保留租约。`packages/host/apiproxy/tests/api-proxy-turn-heartbeat.spec.ts` 钉住立即标记、定时心跳、idle 清除并停止、dispose 停止、心跳失败被吞掉；`api-proxy-cold.spec.ts` 钉住索引页与老路两条路径上冷行 running 取自 `runningAmong`。
 
 ## Related
 
